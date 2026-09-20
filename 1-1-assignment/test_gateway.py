@@ -26,7 +26,14 @@ import pytest
 # 确保 1-1-assignment 目录在 sys.path 中
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from config import MODEL_CONFIGS, ModelConfig, render_prompt, calculate_cost
+from config import (
+    MODEL_CONFIGS,
+    PROMPT_TEMPLATES,
+    ModelConfig,
+    PromptTemplate,
+    calculate_cost,
+    render_prompt,
+)
 from models import (
     CallTrace,
     GatewayError,
@@ -199,14 +206,29 @@ class TestPromptTemplate:
         assert "智能客服" in result
 
     def test_missing_variable(self):
-        """变量缺失应抛错。"""
-        with pytest.raises(KeyError, match="missing_prompt_variable"):
+        """变量缺失应抛 GatewayError。"""
+        with pytest.raises(GatewayError, match="missing_prompt_variable"):
             render_prompt("knowledge_decision", "v1", {})
 
     def test_template_not_found(self):
-        """模板不存在应抛错。"""
-        with pytest.raises(KeyError, match="prompt_not_found"):
+        """模板不存在应抛 GatewayError。"""
+        with pytest.raises(GatewayError, match="prompt_not_found"):
             render_prompt("nonexistent", "v1", {})
+
+    def test_invalid_placeholder(self):
+        """模板占位符非法（如 "$100"）应抛 prompt_template_invalid。
+
+        Template.substitute 对非法占位符抛 ValueError（非 KeyError），
+        render_prompt 必须将其转换为 GatewayError，否则穿透为 500。
+        """
+        PROMPT_TEMPLATES[("bad_placeholder", "v1")] = PromptTemplate(
+            system_template="价格是 $100 元",
+        )
+        try:
+            with pytest.raises(GatewayError, match="prompt_template_invalid"):
+                render_prompt("bad_placeholder", "v1", {})
+        finally:
+            del PROMPT_TEMPLATES[("bad_placeholder", "v1")]
 
 
 # ──────────────────────────────────────────────
@@ -1347,6 +1369,383 @@ class TestOpenAPISchemaGuard:
         content_types = llm_200.get("content", {})
         assert "application/json" in content_types
         assert "text/event-stream" in content_types
+
+
+# ──────────────────────────────────────────────
+# 测试：按模型聚合统计接口
+# ──────────────────────────────────────────────
+
+class TestModelUsageStats:
+    """GET /v1/traces/stats 按模型聚合 Token / 成本统计测试。"""
+
+    @pytest.mark.asyncio
+    async def test_stats_aggregates_by_model(self):
+        """多次成功调用后，统计接口按平台模型聚合次数 / Token / 成本。"""
+        from fastapi.testclient import TestClient
+        from app import app as fastapi_app
+        from gateway import _traces
+
+        _traces.clear()
+        fake_resp = make_fake_response()  # input=10 output=20
+
+        with patch(
+            "provider.OpenAICompatibleProvider.complete",
+            new_callable=AsyncMock,
+            return_value=fake_resp,
+        ):
+            client = TestClient(fastapi_app)
+            for _ in range(2):
+                resp = client.post("/v1/llm", json={
+                    "model": "general-primary",
+                    "messages": [{"role": "user", "content": "hi"}],
+                })
+                assert resp.status_code == 200
+            resp = client.post("/v1/llm", json={
+                "model": "general-backup",
+                "messages": [{"role": "user", "content": "hi"}],
+            })
+            assert resp.status_code == 200
+
+            stats_resp = client.get("/v1/traces/stats")
+            assert stats_resp.status_code == 200
+            stats = {
+                (s["requested_model"], s["actual_model"]): s
+                for s in stats_resp.json()
+            }
+
+            primary = stats[("general-primary", "deepseek-chat")]
+            assert primary["total_calls"] == 2
+            assert primary["success_calls"] == 2
+            assert primary["error_calls"] == 0
+            assert primary["input_tokens"] == 20
+            assert primary["output_tokens"] == 40
+            assert primary["total_tokens"] == 60
+            single_cost = calculate_cost("deepseek-chat", 10, 20)
+            assert primary["cost_usd"] == pytest.approx(2 * single_cost, abs=1e-8)
+
+            backup = stats[("general-backup", "gpt-4o-mini")]
+            assert backup["total_calls"] == 1
+            assert backup["success_calls"] == 1
+            assert backup["input_tokens"] == 10
+            assert backup["output_tokens"] == 20
+            assert backup["cost_usd"] == pytest.approx(
+                calculate_cost("gpt-4o-mini", 10, 20), abs=1e-8
+            )
+
+    @pytest.mark.asyncio
+    async def test_stats_fallback_cost_attributed_to_actual_model(self):
+        """fallback 调用的成本归实际计费模型桶（gpt-4o-mini 价）。
+
+        主模型 2 次超时后备用模型成功：trace 记 requested=general-primary /
+        actual=gpt-4o-mini，成本必须按 gpt-4o-mini 计价（1.35e-05），
+        不得按请求模型的 deepseek 价（2.47e-05）归入请求桶。
+        """
+        from fastapi.testclient import TestClient
+        from app import app as fastapi_app
+        from gateway import _traces
+        from openai import APITimeoutError
+
+        _traces.clear()
+        call_count = 0
+        fake_resp = make_fake_response(content="备用回复", model="gpt-4o-mini")
+
+        async def mock_complete(messages, response_format=None, response_schema=None, timeout_seconds=30, max_tokens=None):
+            nonlocal call_count
+            call_count += 1
+            if call_count <= 2:  # 主模型 2 次尝试均超时
+                raise APITimeoutError(request=None)
+            return fake_resp
+
+        with patch(
+            "provider.OpenAICompatibleProvider.complete",
+            side_effect=mock_complete,
+        ):
+            client = TestClient(fastapi_app)
+            resp = client.post("/v1/llm", json={
+                "model": "general-primary",
+                "messages": [{"role": "user", "content": "hi"}],
+            })
+            assert resp.status_code == 200
+
+            stats = {
+                (s["requested_model"], s["actual_model"]): s
+                for s in client.get("/v1/traces/stats").json()
+            }
+            # 成本归实际计费模型 gpt-4o-mini，而非请求模型的 deepseek 价
+            fallback_bucket = stats[("general-primary", "gpt-4o-mini")]
+            assert fallback_bucket["success_calls"] == 1
+            assert fallback_bucket["cost_usd"] == pytest.approx(
+                calculate_cost("gpt-4o-mini", 10, 20), abs=1e-8
+            )
+            assert ("general-primary", "deepseek-chat") not in stats
+
+    @pytest.mark.asyncio
+    async def test_stats_includes_error_calls(self):
+        """失败调用计入 error_calls，tokens / 成本为 0。"""
+        from fastapi.testclient import TestClient
+        from app import app as fastapi_app
+        from gateway import _traces
+        from openai import APIConnectionError
+
+        _traces.clear()
+
+        with patch(
+            "provider.OpenAICompatibleProvider.complete",
+            new_callable=AsyncMock,
+            side_effect=APIConnectionError(request=None),
+        ):
+            client = TestClient(fastapi_app)
+            resp = client.post("/v1/llm", json={
+                "model": "general-primary",
+                "messages": [{"role": "user", "content": "hi"}],
+            })
+            assert resp.status_code == 422  # model_unavailable
+            assert resp.json()["error_code"] == "model_unavailable"
+
+            stats = {
+                (s["requested_model"], s["actual_model"]): s
+                for s in client.get("/v1/traces/stats").json()
+            }
+            # 全部失败时 actual_model 为空串，归入 (requested, "") 桶
+            primary = stats[("general-primary", "")]
+            assert primary["total_calls"] == 1
+            assert primary["success_calls"] == 0
+            assert primary["error_calls"] == 1
+            assert primary["total_tokens"] == 0
+            assert primary["cost_usd"] == 0.0
+
+
+# ──────────────────────────────────────────────
+# 测试：Prompt 模板错误统一 422 JSON
+# ──────────────────────────────────────────────
+
+class TestPromptErrorContract:
+    """Prompt 模板错误应走统一 422 JSON 错误响应（而非 500）。
+
+    此前 render_prompt 的 KeyError 未转换：非流式冒泡为 500，流式在
+    StreamingResponse 内部炸开。修复后两条路径都返回
+    {"error_code", "message"} JSON（流式由 pre-flight 拦截）。
+    """
+
+    @pytest.mark.asyncio
+    async def test_prompt_not_found_422(self):
+        """未注册模板 → 422 prompt_not_found。"""
+        from fastapi.testclient import TestClient
+        from app import app as fastapi_app
+
+        client = TestClient(fastapi_app)
+        resp = client.post("/v1/llm", json={
+            "model": "general-primary",
+            "messages": [{"role": "user", "content": "hi"}],
+            "prompt": {"name": "nonexistent", "version": "v1", "variables": {}},
+        })
+        assert resp.status_code == 422
+        assert resp.headers["content-type"].startswith("application/json")
+        assert resp.json()["error_code"] == "prompt_not_found"
+
+    @pytest.mark.asyncio
+    async def test_missing_prompt_variable_422(self):
+        """模板变量缺失 → 422 missing_prompt_variable。"""
+        from fastapi.testclient import TestClient
+        from app import app as fastapi_app
+
+        client = TestClient(fastapi_app)
+        resp = client.post("/v1/llm", json={
+            "model": "general-primary",
+            "messages": [{"role": "user", "content": "hi"}],
+            "prompt": {"name": "knowledge_decision", "version": "v1", "variables": {}},
+        })
+        assert resp.status_code == 422
+        assert resp.json()["error_code"] == "missing_prompt_variable"
+
+    @pytest.mark.asyncio
+    async def test_missing_prompt_variable_stream_422_json(self):
+        """流式路径 prompt 错误 → 422 JSON（pre-flight 拦截，非 SSE 内嵌 error）。"""
+        from fastapi.testclient import TestClient
+        from app import app as fastapi_app
+
+        client = TestClient(fastapi_app)
+        resp = client.post("/v1/llm", json={
+            "model": "general-primary",
+            "messages": [{"role": "user", "content": "hi"}],
+            "stream": True,
+            "prompt": {"name": "knowledge_decision", "version": "v1", "variables": {}},
+        })
+        assert resp.status_code == 422
+        assert "application/json" in resp.headers["content-type"]
+        assert "text/event-stream" not in resp.headers["content-type"]
+        assert resp.json()["error_code"] == "missing_prompt_variable"
+
+    @pytest.mark.asyncio
+    async def test_prompt_template_invalid_422(self):
+        """模板占位符非法 → 422 prompt_template_invalid（非流式）。
+
+        Template.substitute 的 ValueError 曾穿透 except KeyError 造成 500，
+        本测试钉住修复后的正确行为。
+        """
+        from fastapi.testclient import TestClient
+        from app import app as fastapi_app
+
+        PROMPT_TEMPLATES[("bad_placeholder", "v1")] = PromptTemplate(
+            system_template="价格是 $100 元",
+        )
+        try:
+            client = TestClient(fastapi_app)
+            resp = client.post("/v1/llm", json={
+                "model": "general-primary",
+                "messages": [{"role": "user", "content": "hi"}],
+                "prompt": {"name": "bad_placeholder", "version": "v1", "variables": {}},
+            })
+            assert resp.status_code == 422
+            assert resp.json()["error_code"] == "prompt_template_invalid"
+        finally:
+            del PROMPT_TEMPLATES[("bad_placeholder", "v1")]
+
+    @pytest.mark.asyncio
+    async def test_prompt_template_invalid_stream_422_json(self):
+        """模板占位符非法 → 422 JSON（流式 pre-flight，非 SSE 内嵌 error）。"""
+        from fastapi.testclient import TestClient
+        from app import app as fastapi_app
+
+        PROMPT_TEMPLATES[("bad_placeholder", "v1")] = PromptTemplate(
+            system_template="价格是 $100 元",
+        )
+        try:
+            client = TestClient(fastapi_app)
+            resp = client.post("/v1/llm", json={
+                "model": "general-primary",
+                "messages": [{"role": "user", "content": "hi"}],
+                "stream": True,
+                "prompt": {"name": "bad_placeholder", "version": "v1", "variables": {}},
+            })
+            assert resp.status_code == 422
+            assert "application/json" in resp.headers["content-type"]
+            assert "text/event-stream" not in resp.headers["content-type"]
+            assert resp.json()["error_code"] == "prompt_template_invalid"
+        finally:
+            del PROMPT_TEMPLATES[("bad_placeholder", "v1")]
+
+    @pytest.mark.asyncio
+    async def test_preflight_error_priority_consistent(self):
+        """同一请求（白名单外模型 + 未注册模板）两条路径返回同一错误码。
+
+        preflight_request 统一校验顺序：白名单 → Prompt → 限流，
+        非流式与流式都必须先报 model_not_found（此前非流式报
+        prompt_not_found、流式报 model_not_found，优先级分叉）。
+        """
+        from fastapi.testclient import TestClient
+        from app import app as fastapi_app
+
+        client = TestClient(fastapi_app)
+        body = {
+            "model": "nonexistent-model",
+            "messages": [{"role": "user", "content": "hi"}],
+            "prompt": {"name": "nonexistent", "version": "v1", "variables": {}},
+        }
+        for stream in (False, True):
+            resp = client.post("/v1/llm", json={**body, "stream": stream})
+            assert resp.status_code == 422
+            assert "application/json" in resp.headers["content-type"]
+            assert resp.json()["error_code"] == "model_not_found"
+
+    @pytest.mark.asyncio
+    async def test_gateway_layer_error_priority_consistent(self):
+        """gateway 层直接调用（不经 HTTP）两条路径也必须同一错误码。
+
+        HTTP 层由 app 的 preflight_request 拦截后，gateway 层若不共用同一
+        决策仍会分叉：此前 call_with_fallback 走 preflight（先白名单），
+        而 stream_with_fallback 仍先 _apply_prompt → 报 prompt_not_found。
+        """
+        from gateway import call_with_fallback, stream_with_fallback
+        from models import LLMRequest, Message, Role
+
+        req = LLMRequest(
+            model="nonexistent-model",
+            messages=[Message(role=Role.USER, content="hi")],
+            prompt={"name": "nonexistent", "version": "v1", "variables": {}},
+        )
+
+        with pytest.raises(GatewayError, match="model_not_found"):
+            await call_with_fallback(req)
+
+        with pytest.raises(GatewayError, match="model_not_found"):
+            async for _ in stream_with_fallback(req):
+                pass  # 不应产出任何事件，直接抛错
+
+    @pytest.mark.asyncio
+    async def test_stream_prompt_rendered_once(self):
+        """流式路径 Prompt 模板只渲染一次（app pre-flight 结果透传复用）。
+
+        此前 app 层 preflight_request 渲染一次、stream_with_fallback 内
+        _apply_prompt 再渲染一次，共 2 次；重复渲染无副作用但纯属浪费。
+        """
+        from unittest.mock import AsyncMock, patch
+
+        import config
+        import gateway
+        from app import app as fastapi_app
+        from fastapi.testclient import TestClient
+
+        render_count = 0
+        original = config.render_prompt
+        captured = {}
+
+        def counting_render(*args, **kwargs):
+            nonlocal render_count
+            render_count += 1
+            return original(*args, **kwargs)
+
+        async def fake_stream(messages, **kwargs):
+            captured["messages"] = messages  # 探针：provider 真实收到的入参
+            if False:  # pragma: no cover - 仅需空异步生成器
+                yield
+
+        gateway.render_prompt = counting_render
+        try:
+            with patch(
+                "provider.OpenAICompatibleProvider.stream",
+                side_effect=fake_stream,
+            ):
+                client = TestClient(fastapi_app)
+                resp = client.post("/v1/llm", json={
+                    "model": "general-primary",
+                    "messages": [{"role": "user", "content": "hi"}],
+                    "stream": True,
+                    "prompt": {
+                        "name": "knowledge_decision",
+                        "version": "v1",
+                        "variables": {"product_name": "智能客服"},
+                    },
+                })
+                assert resp.status_code == 200
+        finally:
+            gateway.render_prompt = original
+
+        assert render_count == 1
+        # 内容级断言：渲染结果真实到达 provider（system 已注入模板变量），
+        # 防止透传被改坏（如误传未渲染的 request.messages）时本测试仍绿
+        provider_messages = captured["messages"]
+        assert provider_messages[0].role == Role.SYSTEM
+        assert "智能客服" in provider_messages[0].content
+
+    @pytest.mark.asyncio
+    async def test_stream_messages_param_not_a_safety_bypass(self):
+        """直传 messages 不跳过白名单防御（messages 仅省渲染，非安全开关）。
+
+        stream_with_fallback(req, messages=...) 会跳过兜底 preflight，
+        若模型不在白名单，循环内防御必须报 GatewayError("model_not_found")，
+        而非 MODEL_CONFIGS 裸下标的 KeyError 穿透（实测修复前行为）。
+        变异自检：删循环内防御 → 本测试红（KeyError 非 GatewayError）。
+        """
+        from gateway import stream_with_fallback
+
+        req = LLMRequest(
+            model="nonexistent-model",
+            messages=[Message(role=Role.USER, content="hi")],
+        )
+        with pytest.raises(GatewayError, match="model_not_found"):
+            async for _ in stream_with_fallback(req, messages=list(req.messages)):
+                pass  # 不应产出任何事件，直接抛错
 
 
 if __name__ == "__main__":

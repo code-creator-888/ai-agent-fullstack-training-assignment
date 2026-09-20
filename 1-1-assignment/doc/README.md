@@ -55,6 +55,15 @@ uvicorn app:app --reload --host 0.0.0.0 --port 8000
 
 ## API 使用
 
+### 端点总表
+
+| 端点 | 方法 | 功能 | 成功响应 |
+|------|------|------|----------|
+| `/v1/llm` | POST | 统一调用入口 | `stream=false` → `LLMResponse` JSON；`stream=true` → `text/event-stream` SSE |
+| `/v1/llm/stream` | POST | 流式调用（兼容别名，等同 `stream=true`） | `text/event-stream` SSE |
+| `/v1/traces` | GET | 查询调用审计记录 | `list[CallTrace]` JSON |
+| `/v1/traces/stats` | GET | 按模型聚合的 Token / 成本统计 | `list[ModelUsageStats]` JSON |
+
 ### 非流式调用
 
 ```bash
@@ -147,6 +156,88 @@ curl -X POST http://localhost:8000/v1/llm \
 ```bash
 curl http://localhost:8000/v1/traces
 ```
+
+### 按模型聚合统计（Token / 成本）
+
+```bash
+curl http://localhost:8000/v1/traces/stats
+```
+
+响应示例：
+
+```json
+[
+  {
+    "requested_model": "general-primary",
+    "actual_model": "deepseek-chat",
+    "total_calls": 2,
+    "success_calls": 2,
+    "error_calls": 0,
+    "input_tokens": 20,
+    "output_tokens": 40,
+    "total_tokens": 60,
+    "cost_usd": 0.0000494,
+    "avg_latency_ms": 842.3
+  },
+  {
+    "requested_model": "general-primary",
+    "actual_model": "gpt-4o-mini",
+    "total_calls": 1,
+    "success_calls": 1,
+    "error_calls": 0,
+    "input_tokens": 10,
+    "output_tokens": 20,
+    "total_tokens": 30,
+    "cost_usd": 0.0000135,
+    "avg_latency_ms": 1205.8
+  }
+]
+```
+
+> 按（**请求平台模型** × **实际计费模型**）聚合：fallback 调用归实际出账模型
+> （如上例第二条：请求 `general-primary`，实际打到 `gpt-4o-mini`，按 gpt-4o-mini 计价），
+> 成本归属与价格表的计价主体始终一致。全部失败的调用 `actual_model` 为空串
+> （tokens/cost 为 0；流中断场景保留已收集用量）。
+
+## 统一错误码
+
+### 业务错误（按路径区分形态）
+
+`GatewayError` 业务异常对**非流式**请求返回统一 JSON：`{"error_code": "...", "message": "..."}`。
+**流式请求（`stream=true`）只有 pre-flight 阶段（HTTP 200 返回之前）的错误才是 JSON**；
+响应建立后发生的错误以 SSE 流内 error 事件下发，不会再有 HTTP 错误状态码。
+
+| error_code | 非流式 | 流式（stream=true） |
+|------------|--------|---------------------|
+| `model_not_found` | 422 JSON | 422 JSON（pre-flight） |
+| `prompt_not_found` / `missing_prompt_variable` / `prompt_template_invalid` | 422 JSON | 422 JSON（pre-flight） |
+| `rate_limited` | 不直接返回（限流自动 fallback；全模型超限 → `model_unavailable` 422） | 429 JSON（pre-flight） |
+| `provider_auth_error` | 401 JSON | 200 + 流内 error 事件 |
+| `gateway_misconfigured` | 422 JSON | 200 + 流内 error 事件 |
+| `model_unavailable` | 422 JSON | 200 + 流内 error 事件 |
+| `structured_output_invalid` | 422 JSON | 不会发生（`stream` + `response_schema` 入口已被 422 拒绝） |
+| `unknown_error` | 422 JSON | 200 + 流内 error 事件 |
+| `stream_interrupted` | 不会发生（仅流式） | 200 + 流内 error 事件 |
+
+**pre-flight 校验顺序**（非流式与流式一致，由共享的 `preflight_request()` 统一决策）：
+白名单 → Prompt 模板 → 限流。同一请求同时命中多项时，两条路径返回同一错误码。
+（限流预检仅流式；非流式限流在调用循环内，超限自动切换备用模型而非直接拒绝。）
+
+**流内 error 事件**格式（HTTP 200 已返回后）：
+
+```
+data: {"type": "error", "error_code": "stream_interrupted", "message": "...", "request_id": "..."}
+```
+
+### 请求校验错误（422）
+
+Pydantic 入口校验失败由 FastAPI 返回 `{"detail": [...]}` 格式，包括：
+
+- 未知字段（`extra="forbid"` 防注入）
+- 缺少必填字段（如 `model` / `messages`）
+- `stream=true` 与 `response_schema` 同时使用（流式无法做 JSON 校验）
+- `response_format.type` 非 `json_schema` / `json_object`（含 `text`）
+- `response_format.type=json_schema` 但缺少 `json_schema.schema`
 
 ## 运行测试
 

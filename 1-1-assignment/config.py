@@ -9,6 +9,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from string import Template
 
+from models import GatewayError
+
 
 # ──────────────────────────────────────────────
 # 模型配置
@@ -104,18 +106,27 @@ def render_prompt(name: str, version: str, variables: dict[str, str]) -> str:
         渲染后的 system prompt
 
     Raises:
-        KeyError: 模板不存在
-        KeyError: 变量缺失
+        GatewayError: prompt_not_found — 模板未注册
+        GatewayError: missing_prompt_variable — 变量缺失
+        GatewayError: prompt_template_invalid — 模板占位符格式非法
+            （Template.substitute 的 ValueError，如 "价格是 $100 元"）
     """
     key = (name, version)
     if key not in PROMPT_TEMPLATES:
-        raise KeyError(f"prompt_not_found: {name}@{version}")
+        raise GatewayError("prompt_not_found", f"Prompt 模板未注册: {name}@{version}")
 
     template = PROMPT_TEMPLATES[key]
     try:
         return Template(template.system_template).substitute(variables)
     except KeyError as e:
-        raise KeyError(f"missing_prompt_variable: {e}") from e
+        missing = e.args[0] if e.args else str(e)
+        raise GatewayError(
+            "missing_prompt_variable", f"Prompt 模板变量缺失: {missing}"
+        ) from e
+    except ValueError as e:
+        raise GatewayError(
+            "prompt_template_invalid", f"Prompt 模板占位符格式非法: {e}"
+        ) from e
 
 
 # ──────────────────────────────────────────────

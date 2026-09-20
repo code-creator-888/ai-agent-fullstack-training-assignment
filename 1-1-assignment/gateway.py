@@ -27,6 +27,7 @@ from models import (
     LLMRequest,
     LLMResponse,
     Message,
+    ModelUsageStats,
     ProviderResponse,
     Role,
     Usage,
@@ -54,6 +55,40 @@ def get_traces() -> list[CallTrace]:
 def _record_trace(trace: CallTrace) -> None:
     """记录一条审计。"""
     _traces.append(trace)
+
+
+def get_model_stats() -> list[ModelUsageStats]:
+    """按（请求平台模型 × 实际计费模型）聚合审计记录，返回 Token / 成本统计。
+
+    归属语义：fallback 调用归实际出账模型（actual_model），成本归属与
+    PRICE_PER_MILLION 的计价主体一致；全部失败的调用 actual_model 为空串，
+    归入 (requested_model, "") 桶（tokens/cost 为 0；流中断场景保留已收集用量）。
+    """
+    buckets: dict[tuple[str, str], list[CallTrace]] = {}
+    for trace in _traces:
+        key = (trace.requested_model, trace.actual_model)
+        buckets.setdefault(key, []).append(trace)
+
+    stats: list[ModelUsageStats] = []
+    for (requested_model, actual_model), traces in buckets.items():
+        success_calls = sum(1 for t in traces if t.status == "success")
+        stats.append(
+            ModelUsageStats(
+                requested_model=requested_model,
+                actual_model=actual_model,
+                total_calls=len(traces),
+                success_calls=success_calls,
+                error_calls=len(traces) - success_calls,
+                input_tokens=sum(t.input_tokens for t in traces),
+                output_tokens=sum(t.output_tokens for t in traces),
+                total_tokens=sum(t.input_tokens + t.output_tokens for t in traces),
+                cost_usd=round(sum(t.cost_usd for t in traces), 8),
+                avg_latency_ms=round(
+                    sum(t.latency_ms for t in traces) / len(traces), 1
+                ),
+            )
+        )
+    return stats
 
 
 # ──────────────────────────────────────────────
@@ -180,6 +215,8 @@ def _apply_prompt(request: LLMRequest) -> list[Message]:
     if request.prompt is None:
         return request.messages
 
+    # render_prompt 直接抛 GatewayError（prompt_not_found /
+    # missing_prompt_variable / prompt_template_invalid），无需在此转换
     system_content = render_prompt(
         name=request.prompt.name,
         version=request.prompt.version,
@@ -190,6 +227,35 @@ def _apply_prompt(request: LLMRequest) -> list[Message]:
     existing_system = [m for m in request.messages if m.role == Role.SYSTEM]
     non_system = [m for m in request.messages if m.role != Role.SYSTEM]
     return [template_msg] + existing_system + non_system
+
+
+# ──────────────────────────────────────────────
+# 统一 pre-flight（非流式 / 流式共用同一份决策）
+# ──────────────────────────────────────────────
+
+def preflight_request(request: LLMRequest, *, check_rate_limit: bool) -> list[Message]:
+    """统一 pre-flight 校验，两条路径错误码优先级一致。
+
+    校验顺序（固定）：
+    1. validate_model_chain() — 白名单 → 422 model_not_found
+    2. _apply_prompt() — Prompt 渲染 → 422 prompt_not_found /
+       missing_prompt_variable / prompt_template_invalid
+    3. validate_rate_limit() — 限流预检 → 429 rate_limited
+       （仅 check_rate_limit=True，即流式路径；非流式限流在调用循环内，
+       超限转为 fallback 切换模型，不直接拒绝）
+
+    Args:
+        request: 原始请求
+        check_rate_limit: 是否做限流预检（流式 True / 非流式 False）
+
+    Returns:
+        渲染后的消息列表（含模板 system 注入）
+    """
+    validate_model_chain(request.model)
+    messages = _apply_prompt(request)
+    if check_rate_limit:
+        validate_rate_limit(request.model)
+    return messages
 
 
 # ──────────────────────────────────────────────
@@ -252,6 +318,7 @@ async def call_with_fallback(request: LLMRequest) -> LLMResponse:
     """非流式调用，支持主备自动切换与重试。
 
     流程：
+    0. preflight_request 统一校验（与流式同一份决策：白名单 → Prompt 渲染）
     1. 按 fallback 链依次尝试每个模型
     2. 限流检查在 try 块内，超限视同可重试异常（切换到下一个模型）
     3. 每个模型最多重试 1 次（指数退避）
@@ -265,7 +332,8 @@ async def call_with_fallback(request: LLMRequest) -> LLMResponse:
     start_time = time.monotonic()
     # 全局时间预算：整个 fallback 链共享 timeout_seconds
     deadline = start_time + request.timeout_seconds
-    messages = _apply_prompt(request)
+    # 统一 pre-flight（与流式路径同一份决策，错误码优先级一致）
+    messages = preflight_request(request, check_rate_limit=False)
     model_chain = _build_fallback_chain(request.model)
     total_attempts = 0
     last_error: Exception | None = None
@@ -274,9 +342,7 @@ async def call_with_fallback(request: LLMRequest) -> LLMResponse:
     prompt_version = request.prompt.version if request.prompt else None
 
     for platform_model in model_chain:
-        if platform_model not in MODEL_CONFIGS:
-            raise GatewayError("model_not_found", f"模型 '{platform_model}' 不在白名单中")
-
+        # 白名单已在 preflight_request 中校验，此处不重复
         config = MODEL_CONFIGS[platform_model]
         provider = create_provider(config)
 
@@ -389,6 +455,7 @@ async def call_with_fallback(request: LLMRequest) -> LLMResponse:
 
 async def stream_with_fallback(
     request: LLMRequest,
+    messages: list[Message] | None = None,
 ) -> AsyncIterator[dict]:
     """流式调用，支持主备切换（流开始后不切换）+ 指数退避重试 + 全局时间预算 + 审计。
 
@@ -401,14 +468,23 @@ async def stream_with_fallback(
     与 call_with_fallback 保持一致的重试策略。全局时间预算由
     request.timeout_seconds 控制，跨 fallback 链共享。
 
-    限流预检在 app 层 validate_rate_limit() 完成（429 JSON），
-    此处仅做兜底 acquire（确保计数准确）。
+    pre-flight（白名单 → Prompt 渲染 → 限流预检）由 app 层调用
+    preflight_request(check_rate_limit=True) 完成，均为 JSON 错误；
+    此处仅在未传入已渲染 messages 时兜底执行一次，保证直接调用本函数
+    的调用方（测试 / 内部复用）与两条 HTTP 路径错误码优先级一致。
+
+    Args:
+        request: 原始请求
+        messages: preflight_request 已渲染的消息列表；为 None 时在本函数内
+            执行 pre-flight 并渲染（避免 app 层已算过一遍时的重复渲染）
     """
     request_id = new_request_id()
     start_time = time.monotonic()
     # 全局时间预算：整个 fallback 链共享 timeout_seconds
     deadline = start_time + request.timeout_seconds
-    messages = _apply_prompt(request)
+    if messages is None:
+        # 与 call_with_fallback 共用同一份决策，错误码优先级一致
+        messages = preflight_request(request, check_rate_limit=False)
     model_chain = _build_fallback_chain(request.model)
     total_attempts = 0
     last_error: Exception | None = None
@@ -417,15 +493,10 @@ async def stream_with_fallback(
     prompt_version = request.prompt.version if request.prompt else None
 
     for platform_model in model_chain:
+        # 防御：调用方直传 messages 时 preflight 被绕过，此处兜底白名单
+        # （否则 MODEL_CONFIGS 裸下标 KeyError 穿透）；messages 仅省渲染，非安全开关
         if platform_model not in MODEL_CONFIGS:
-            yield {
-                "type": "error",
-                "error_code": "model_not_found",
-                "message": f"模型 '{platform_model}' 不在白名单中",
-                "request_id": request_id,
-            }
-            return
-
+            raise GatewayError("model_not_found", f"模型 '{platform_model}' 不在白名单中")
         config = MODEL_CONFIGS[platform_model]
         provider = create_provider(config)
         emitted = False

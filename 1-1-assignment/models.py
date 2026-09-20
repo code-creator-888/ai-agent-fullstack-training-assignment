@@ -156,6 +156,31 @@ class CallTrace(BaseModel):
 
 
 # ──────────────────────────────────────────────
+# 按模型聚合统计
+# ──────────────────────────────────────────────
+
+class ModelUsageStats(BaseModel):
+    """按（请求平台模型 × 实际计费模型）聚合的 Token / 成本统计。
+
+    GET /v1/traces/stats。fallback 调用归实际出账模型（actual_model），
+    成本归属与 PRICE_PER_MILLION 的计价主体一致；
+    全部失败的调用 actual_model 为空串。
+    """
+    model_config = ConfigDict(extra="forbid")
+
+    requested_model: str          # 请求的平台模型名
+    actual_model: str             # 实际计费的供应商模型名（全部失败时为 ""）
+    total_calls: int              # 调用总次数（成功 + 失败）
+    success_calls: int = 0
+    error_calls: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    total_tokens: int = 0
+    cost_usd: float = 0.0         # 成本合计（美元）
+    avg_latency_ms: float = 0.0   # 平均延迟（含失败调用）
+
+
+# ──────────────────────────────────────────────
 # 自定义异常
 # ──────────────────────────────────────────────
 

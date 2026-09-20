@@ -262,7 +262,7 @@ class TestE2EValidation:
         """Prompt 变量缺失 → missing_prompt_variable。"""
         from config import render_prompt
 
-        with pytest.raises(KeyError, match="missing_prompt_variable"):
+        with pytest.raises(GatewayError, match="missing_prompt_variable"):
             render_prompt("knowledge_decision", "v1", {})
 
     def test_model_whitelist_non_stream(self):

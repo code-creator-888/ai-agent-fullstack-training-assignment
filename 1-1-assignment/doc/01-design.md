@@ -30,6 +30,20 @@
 | OpenAI SDK | `openai >= 1.0.0` | 兼容所有 OpenAI 协议的供应商 |
 | 包管理 | pyproject.toml + pip | 标准方式 |
 
+### 上游 API 选型：Chat Completions 而非 Responses API
+
+OpenAI 侧统一走 **Chat Completions API**（`client.chat.completions.create`），而非 OpenAI 新推出的 Responses API，理由：
+
+| 考量 | Chat Completions | Responses API |
+|------|------------------|---------------|
+| **生态覆盖** | 事实标准：DeepSeek、通义 DashScope 兼容模式、vLLM/Ollama 等“OpenAI 兼容”供应商均实现 `/chat/completions` | 仅 OpenAI 官方支持，兼容供应商未实现该端点 |
+| **主模型可用性** | 本网关主模型 DeepSeek 仅兼容此协议 | 不可用 |
+| **结构化输出** | `response_format` 完整支持 `json_schema` / `json_object` | 能力对等，无增量 |
+| **状态模型** | 无状态，与网关“自管审计/重试/限流”的定位契合 | 服务端会话状态（`previous_response_id`）与内置工具托管会绕过网关审计，与成本治理冲突 |
+| **演进成本** | 抽象层零耦合，换协议只需动 provider | — |
+
+若未来需要 Responses API 的托管工具/会话状态，可在 provider 层新增适配器（扩展 `ModelConfig.protocol`），网关抽象层不受影响。
+
 ## 3. 整体架构
 
 ```
@@ -80,7 +94,7 @@ DeepSeek / OpenAI / Anthropic / 其他兼容供应商
 | **适配器层** | `../provider.py` | `BaseProvider` 抽象 + `OpenAICompatibleProvider` + `AnthropicProvider`，工厂函数 `create_provider()` |
 | **网关核心** | `../gateway.py` | 主备切换、重试、结构化校验、审计记录、TTFT 度量、按模型限流 |
 | **API 层** | `../app.py` | FastAPI REST 端点，429 限流响应映射 |
-| **测试** | `../test_gateway.py` | Mock 测试（62 项） + 集成测试 |
+| **测试** | `../test_gateway.py` | Mock 测试（75 项） + 集成测试 |
 
 ## 4. 目录结构
 
@@ -92,7 +106,7 @@ DeepSeek / OpenAI / Anthropic / 其他兼容供应商
 ├── provider.py            # OpenAI / Anthropic 双协议适配器
 ├── gateway.py             # 核心：主备切换、重试、校验、审计
 ├── app.py                 # FastAPI REST API（统一入口）
-├── test_gateway.py        # Mock 测试（62 项）
+├── test_gateway.py        # Mock 测试（75 项）
 ├── test_gateway_e2e.py    # 集成测试（真实 API）
 └── doc/                   # 设计文档
     ├── 01-design.md
@@ -227,7 +241,10 @@ def create_provider(config: ModelConfig) -> BaseProvider:
 
 ### 5.4 主备切换与重试 (`../gateway.py` — `call_with_fallback`)
 
+调用前经 **`preflight_request()` 统一 pre-flight**（与流式路径同一份决策，顺序固定：白名单 → Prompt 渲染 → 限流预检[仅流式]），两条路径的错误码优先级一致；非流式限流在调用循环内处理（超限自动切换备用模型，不直接拒绝）。
+
 ```
+messages = preflight_request(request, check_rate_limit=False)  # 白名单 → Prompt
 for model_name in [requested_model, "general-backup"]:
     for retry_number in range(2):       # 每个模型最多重试 1 次
         try:
@@ -239,6 +256,18 @@ for model_name in [requested_model, "general-backup"]:
             → 直接抛出（请求不合法）
 → 全部失败 → 抛出 "model_unavailable"
 ```
+
+**与作业要求「最多 3 次重试」的对应关系**：
+
+| 概念 | 取值 | 说明 |
+|------|------|------|
+| fallback 链长度 | 2（主 + 备） | `_build_fallback_chain()`：[请求模型, `general-backup`] |
+| 每模型尝试上限 | 2（`MAX_RETRIES_PER_MODEL`） | 1 次初始调用 + 1 次重试 |
+| 最坏总尝试次数 | 2 × 2 = **4 次 provider 调用** | 主 2 次 + 备 2 次 |
+| 折算重试次数 | 4 − 1 = **3 次重试** | 恰好满足作业「最多 3 次重试」的上限 |
+| 典型 fallback 场景 | 3 次尝试成功 | 主模型 2 次失败后备用模型第 1 次成功（`test_fallback_on_timeout` 实测 `attempts == 3`） |
+
+流式路径 `stream_with_fallback` 复用同一常量，语义一致（仅流首内容前可重试）。
 
 **重试策略**：指数退避 `min(0.1 * 2^attempt, 5.0)` + 随机 jitter，避免所有重试同时打向上游。
 
@@ -275,7 +304,7 @@ for model_name in [requested_model, "general-backup"]:
 - 流式调用同样记录 `CallTrace` 审计（含 token 用量、成本、延迟）
 - `stream_interrupted` 审计补上已收集的 usage，成本统计不为 0
 - `response.completed` 事件携带 `usage` 信息
-- 流式端点在返回 `StreamingResponse` 之前调用 `validate_model_chain()` 校验白名单（确保 422 JSON）和 `validate_rate_limit()` 预检限流（确保 429 JSON），避免 SSE 流内嵌 error 事件
+- 流式端点在返回 `StreamingResponse` 之前由共享的 `preflight_request(request, check_rate_limit=True)` 统一执行 pre-flight（白名单 422 → Prompt 模板 422 → 限流 429，均为 JSON），与非流式同一份决策，避免 SSE 流内嵌 error 事件；其返回的已渲染 `messages` 透传给 `stream_with_fallback(request, messages=...)` 复用，**Prompt 模板全程只渲染一次**（`messages=None` 时该函数内部兜底自建，保证 gateway 层直接调用时错误码优先级同样一致；`messages` 参数仅省渲染、不替代校验——循环内保留白名单防御，直传 messages 绕过 pre-flight 时非法模型仍报 `model_not_found`（非裸 `KeyError`））
 - **结构化输出能力协商**：`response_format`（携带类型指令） + `response_schema`（携带 Schema 内容）同时传给 provider，provider 内部按 `structured_output_mode` 归一化，两条路径行为一致
 
 ### 5.6 结构化输出校验
@@ -304,7 +333,8 @@ PROMPT_TEMPLATES = {
 ```
 
 - 调用方只能选择已注册的模板 + 传变量，**不能提交模板正文**
-- 使用 `string.Template` 渲染，变量缺失时返回 `missing_prompt_variable` 错误
+- 使用 `string.Template` 渲染；`render_prompt` 直接抛出 `GatewayError`，三类错误均为 HTTP 422 统一 JSON：`prompt_not_found`（模板未注册）、`missing_prompt_variable`（变量缺失，由 `KeyError` 捕获后抛 `GatewayError`）、`prompt_template_invalid`（占位符格式非法，由 `Template.substitute` 的 `ValueError` 捕获后抛 `GatewayError`——它与 `KeyError` 是两种异常，漏接会穿透为 500）
+- 流式路径由端点 pre-flight（`preflight_request`）在返回 `StreamingResponse` 前拦截，同样返回 422 JSON（而非 500 或 SSE 内嵌错误）
 - 模板由 Gateway 统一管理，支持版本化迭代
 
 ### 5.8 调用审计 (`CallTrace`)
@@ -333,6 +363,19 @@ PRICE_PER_MILLION = {
     "claude-sonnet-4-6": {"input": 3.00, "output": 15.00},
 }
 ```
+
+**按模型聚合统计（`GET /v1/traces/stats`）**：在审计记录之上提供成本治理视角的聚合查询，按（**请求平台模型** × **实际计费模型**）分组，输出 `ModelUsageStats`：
+
+| 字段 | 内容 |
+|------|------|
+| `requested_model` | 请求的平台模型名 |
+| `actual_model` | 实际计费的供应商模型名（全部失败时为空串） |
+| `total_calls` / `success_calls` / `error_calls` | 调用次数（总数 / 成功 / 失败） |
+| `input_tokens` / `output_tokens` / `total_tokens` | Token 用量合计 |
+| `cost_usd` | 成本合计（8 位小数） |
+| `avg_latency_ms` | 平均延迟（含失败调用） |
+
+**归属语义**：fallback 调用归实际出账模型（`actual_model`），桶内计价主体与 `PRICE_PER_MILLION` 一致——请求 `general-primary` 但实际打到 `gpt-4o-mini` 的调用，成本按 gpt-4o-mini 价归入 `(general-primary, gpt-4o-mini)` 桶，不会以 deepseek 价虚记到请求桶。全部失败的调用归入 `(requested_model, "")` 桶（tokens/cost 为 0；`stream_interrupted` 场景保留已收集用量）。
 
 ### 5.9 TTFT 度量 (`ttft_ms`)
 
@@ -364,6 +407,27 @@ PRICE_PER_MILLION = {
 | `/v1/llm` | POST | 统一入口（`stream=false` 非流式，`stream=true` 流式 SSE） |
 | `/v1/llm/stream` | POST | 流式 SSE 调用（兼容别名） |
 | `/v1/traces` | GET | 查询调用审计记录 |
+| `/v1/traces/stats` | GET | 按模型聚合的 Token / 成本统计（`list[ModelUsageStats]`） |
+
+### 统一错误码（按路径区分形态）
+
+`GatewayError` 业务异常对**非流式**请求返回统一 JSON：`{"error_code": "...", "message": "..."}`，HTTP 状态码由 `GatewayError.http_status` 控制（默认 422，`rate_limited`→429、`provider_auth_error`→401）。**流式请求只有 pre-flight 阶段（HTTP 200 返回之前）的错误才是 JSON**；响应建立后发生的错误以 SSE 流内 `{"type": "error", ...}` 事件下发，不会再有 HTTP 错误状态码。
+
+| error_code | 非流式 | 流式（stream=true） |
+|------------|--------|---------------------|
+| `model_not_found` | 422 JSON | 422 JSON（pre-flight） |
+| `prompt_not_found` / `missing_prompt_variable` / `prompt_template_invalid` | 422 JSON | 422 JSON（pre-flight） |
+| `rate_limited` | 不直接返回（限流自动 fallback；全模型超限 → `model_unavailable` 422） | 429 JSON（pre-flight） |
+| `provider_auth_error` | 401 JSON | 200 + 流内 error 事件 |
+| `gateway_misconfigured` | 422 JSON | 200 + 流内 error 事件 |
+| `model_unavailable` | 422 JSON | 200 + 流内 error 事件 |
+| `structured_output_invalid` | 422 JSON | 不会发生（`stream` + `response_schema` 入口已被 422 拒绝） |
+| `unknown_error` | 422 JSON | 200 + 流内 error 事件 |
+| `stream_interrupted` | 不会发生（仅流式） | 200 + 流内 error 事件 |
+
+**pre-flight 校验顺序**（非流式与流式一致，由共享的 `preflight_request()` 统一决策）：白名单 → Prompt 模板 → 限流；同一请求同时命中多项时两条路径返回同一错误码。
+
+Pydantic 入口校验失败由 FastAPI 返回 422 `{"detail": [...]}`（未知字段 / 缺必填字段 / `stream+response_schema` 冲突 / `response_format` 非法）。
 
 > **OpenAPI 双 content type**：`/v1/llm` 的 200 响应在 OpenAPI schema 中显式声明 `application/json`（`$ref` LLMResponse）和 `text/event-stream`（string），确保 Swagger UI 可见两种返回格式。注意 `content` 内层只能用 `{"schema": ...}`，不能用 `{"model": ...}`。
 
@@ -485,6 +549,11 @@ uvicorn app:app --host 0.0.0.0 --port 8000
 | 非法请求 | 422 + 错误码 |
 | system 消息合并 | 模板 system + 原有 system 合并而非丢弃 |
 | 流式白名单校验 | `validate_model_chain` 在 endpoint 层拦截 |
+| 按模型聚合统计 | `/v1/traces/stats` 按（请求×实际计费）模型聚合，fallback 成本归实际出账模型 |
+| Prompt 模板错误 | 未注册 / 变量缺失 / 占位符非法 → 422 统一 JSON（非流式 + 流式 pre-flight） |
+| pre-flight 优先级一致 | 白名单外模型 + 未注册模板同时命中，HTTP 两条路径与 gateway 层直接调用（`call_with_fallback` / `stream_with_fallback`）均报 `model_not_found` |
+| 流式 Prompt 只渲染一次 | app pre-flight 渲染结果透传 `stream_with_fallback` 复用，`render_prompt` 计数 = 1 且 provider 实际收到渲染后 messages |
+| 流式 messages 非安全开关 | 直传 `messages` 绕过 pre-flight + 白名单外模型 → `model_not_found`（循环内防御，非裸 `KeyError`） |
 
 ### 集成测试 (`../test_gateway_e2e.py`)
 
@@ -567,6 +636,9 @@ uvicorn app:app --host 0.0.0.0 --port 8000
 | 16 | **`GatewayError.http_status` 契约** | 异常携带 HTTP 状态码，`_DEFAULT_STATUS` 映射 + 可显式覆盖，测试钉住防漂移 |
 | 17 | **`GatewayError` 选择性 fallback** | `rate_limited` 切换模型；`structured_output_invalid` 等立即抛出，不浪费 fallback 链 |
 | 18 | **`would_accept()` 公共只读查询** | 限流器暴露公共方法，app 层不直接访问内部字段 |
+| 19 | **按模型聚合统计** | `/v1/traces/stats` 按（请求×实际计费）双键聚合，fallback 成本归属对准计价主体 |
+| 20 | **Prompt 错误统一 422** | `render_prompt` 直接抛 `GatewayError`（含 `ValueError` 占位符非法），消除 500 与跨模块字符串耦合 |
+| 21 | **共享 pre-flight** | `preflight_request()` 统一两条路径的校验顺序与错误码优先级，HTTP 层与 gateway 层直接调用均一致；返回的 messages 透传复用，模板只渲染一次 |
 
 ## 11. 已知限制（Limitations）
 

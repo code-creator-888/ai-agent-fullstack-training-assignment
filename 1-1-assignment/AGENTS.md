@@ -9,7 +9,7 @@
 
 ```bash
 uv sync                                                       # 首次或依赖变更后
-uv run python -m pytest 1-1-assignment/test_gateway.py -q     # 单元测试（当前 62 项）
+uv run python -m pytest 1-1-assignment/test_gateway.py -q     # 单元测试（当前 75 项）
 uv run python -m pytest 1-1-assignment/test_gateway_e2e.py --collect-only -q   # e2e 只收集，需真实 API Key
 ```
 
@@ -27,7 +27,7 @@ uv run python -m pytest 1-1-assignment/test_gateway_e2e.py --collect-only -q   #
 | `config.py` | 模型白名单 `MODEL_CONFIGS`、Prompt 模板、价格表 |
 | `provider.py` | `BaseProvider` + OpenAI / Anthropic 双协议适配器 |
 | `gateway.py` | 主备切换、重试、超时预算、结构化校验、审计、限流 |
-| `app.py` | FastAPI 端点（`/v1/llm` 统一入口、`/v1/llm/stream` 别名、`/v1/traces`）|
+| `app.py` | FastAPI 端点（`/v1/llm` 统一入口、`/v1/llm/stream` 别名、`/v1/traces`、`/v1/traces/stats`）|
 | `doc/01-design.md`、`doc/README.md` | 设计与使用文档，**随代码同步** |
 
 **主模型 `general-primary` 的 `structured_output_mode` 是 `json_object`**（不是 `json_schema`）。
@@ -85,7 +85,7 @@ responses={200: {"description": "...", "content": {
 | 超时预算递减且 ≤ `timeout_seconds` | 递减序列 | `[0.3, 0.132, 0.111]` |
 | `attempts` == provider 真实调用次数 | 严格相等 | 三种预算下分别 4/3/1 |
 | 流中断的 `CallTrace` 带已收集 usage | tokens、cost 非零 | `tokens=10/5, cost>0` |
-| 统一端点 pre-flight 错误 | 白名单 422 / 限流 429 / schema+stream 422，**均为 `application/json`** | 不能退化成 SSE 内嵌 error |
+| 统一端点 pre-flight 错误 | 白名单 422 / prompt 系 422 / 限流 429 / schema+stream 422，**均为 `application/json`** | 不能退化成 SSE 内嵌 error |
 
 **两条路径（`call_with_fallback` / `stream_with_fallback`）的超时预算必须对称**——
 历史上只有流式做了 deadline，非流式没有。
@@ -99,16 +99,30 @@ responses={200: {"description": "...", "content": {
 | `POST /v1/llm` | `stream=false` → `LLMResponse` JSON；`stream=true` → `text/event-stream` |
 | `POST /v1/llm/stream` | 兼容别名，**不要求**请求带 `stream` 字段 |
 | `GET /v1/traces` | 审计记录 |
+| `GET /v1/traces/stats` | 按（请求×实际计费）模型聚合的 Token / 成本统计（`list[ModelUsageStats]`） |
 
 **行为收窄（有意为之，需保持文档同步）**：
 - `stream=true` + `json_schema` → **422 拒绝**（流式无法做 JSON 校验）
 - `response_format` 仅支持 `json_schema` / `json_object`，**`{"type":"text"}` 被拒绝**
+- `prompt` 模板未注册 / 变量缺失 / 占位符非法（`ValueError`）→ **422 统一 JSON**
+  （`render_prompt` 直接抛 `GatewayError`；流式由共享 pre-flight 在 `StreamingResponse` 前拦截）。
+  历史行为是 500 / SSE 流内炸开，已修复并钉入 `TestPromptErrorContract`
+- pre-flight 校验顺序固定为 **白名单 → Prompt → 限流**（`preflight_request()` 共享实现，
+  非流式 / 流式错误码优先级一致，**HTTP 层与 gateway 层直接调用均一致**）；
+  非流式限流仍在调用循环内转 fallback，不做 pre-flight
+- 流式路径 app 层 pre-flight 返回的 `messages` 透传给 `stream_with_fallback(messages=...)`，
+  **模板全程只渲染一次**；该参数为 None 时函数内兜底自建（保证直接调用方行为一致）。
+  `messages` 仅省一次渲染、**不是安全开关**：循环内保留白名单防御，直传 messages +
+  非法模型仍报 `model_not_found`（不会退化为裸 `KeyError`）
+- 流式错误码分两类：**pre-flight 三簇（白名单/prompt/限流）是 JSON**；
+  其余（`gateway_misconfigured` / `provider_auth_error` / `model_unavailable` /
+  `stream_interrupted` / `unknown_error`）都是 **HTTP 200 之后的流内 error 事件**
 
 ---
 
 ## 5. 本作业提交前 Checklist
 
-- [ ] `uv run python -m pytest 1-1-assignment/test_gateway.py -q` 全绿（当前 62 项）
+- [ ] `uv run python -m pytest 1-1-assignment/test_gateway.py -q` 全绿（当前 75 项）
 - [ ] `uv run python -m pytest 1-1-assignment/test_gateway_e2e.py --collect-only -q` 能正常收集
 - [ ] 新参数已实测到 provider 真实 kwargs，非 `None`（**流式 + 非流式都跑了**）
 - [ ] `complete()` / `stream()` 行为一致，且协商逻辑是**共享实现**（见 2.2）
@@ -127,8 +141,12 @@ responses={200: {"description": "...", "content": {
 - **`Message` 不支持 tool/function calling**（`role` 仅 system/user/assistant，`content` 是 `str`），
   Agent 场景需扩展。详见 `doc/01-design.md` 第 11 节。
 - **重试 jitter 不可复现**（`random.uniform`），测试等待时间非确定性。
-- **`response_format` 与显式 `response_schema` 同时传入时的优先级**未在 `doc/01-design.md`
-  写明（行为已确定且有测试覆盖，仅缺文档说明）。
+- **测试审计状态靠手工 `_traces.clear()` 隔离**（未用 fixture 自动恢复），沿用既有模式，
+  当前无 flake；新增审计/统计类测试时注意清理时机。
 
 > 已修复、**不要**再当遗留处理：e2e mock 签名漂移 ✅、`/v1/llm` 的 OpenAPI 不体现
-> `text/event-stream` ✅、`response_format: {"type":"text"}` 未写进文档 ✅。
+> `text/event-stream` ✅、`response_format: {"type":"text"}` 未写进文档 ✅、
+> `response_format` 与 `response_schema` 优先级未写进设计文档 ✅（见 01-design.md 5.1）、
+> Prompt 模板错误 500 / SSE 流内炸开 ✅（含 `ValueError` 占位符非法穿透；`render_prompt`
+> 直接抛 `GatewayError`）、两条路径 pre-flight 错误码优先级分叉 ✅（`preflight_request()`
+> 共享决策）、stats 成本归属错位 ✅（fallback 归实际计费模型桶）。

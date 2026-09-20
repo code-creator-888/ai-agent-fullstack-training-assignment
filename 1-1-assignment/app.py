@@ -1,9 +1,10 @@
 """FastAPI REST API：LLM Gateway 的 HTTP 入口。
 
 端点：
-  POST /v1/llm         — 统一调用（stream=true 时返回 SSE）
-  POST /v1/llm/stream   — 流式 SSE 调用（兼容别名）
+  POST /v1/llm           — 统一调用（stream=true 时返回 SSE）
+  POST /v1/llm/stream    — 流式 SSE 调用（兼容别名）
   GET  /v1/traces        — 查询调用审计记录
+  GET  /v1/traces/stats  — 按模型聚合的 Token / 成本统计
 """
 
 from __future__ import annotations
@@ -20,12 +21,12 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from gateway import (
     call_with_fallback,
+    get_model_stats,
     get_traces,
+    preflight_request,
     stream_with_fallback,
-    validate_model_chain,
-    validate_rate_limit,
 )
-from models import GatewayError, LLMRequest, LLMResponse
+from models import GatewayError, LLMRequest, LLMResponse, ModelUsageStats
 
 app = FastAPI(title="LLM Gateway", version="1.0.0")
 
@@ -86,20 +87,20 @@ async def chat(request: LLMRequest):
 async def chat_stream(request: LLMRequest) -> StreamingResponse:
     """流式 SSE 调用（兼容别名，等同于 stream=true）。
 
-    在返回 StreamingResponse 之前执行 pre-flight 检查：
-    1. validate_model_chain() — 白名单校验 → 422 JSON
-    2. validate_rate_limit() — 限流预检 → 429 JSON
+    在返回 StreamingResponse 之前由 preflight_request() 统一执行 pre-flight：
+    白名单 → 422 JSON，Prompt 模板 → 422 JSON，限流 → 429 JSON。
     """
     return await _stream_response(request)
 
 
 async def _stream_response(request: LLMRequest) -> StreamingResponse:
-    """构建流式 SSE 响应（含 pre-flight 检查）。"""
-    validate_model_chain(request.model)
-    validate_rate_limit(request.model)
+    """构建流式 SSE 响应（含统一 pre-flight 检查）。"""
+    # preflight_request 返回已渲染的 messages，直接透传给 stream_with_fallback，
+    # 避免 Prompt 模板被渲染两次
+    messages = preflight_request(request, check_rate_limit=True)
 
     async def event_generator():
-        async for event in stream_with_fallback(request):
+        async for event in stream_with_fallback(request, messages=messages):
             yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
 
     return StreamingResponse(
@@ -112,3 +113,9 @@ async def _stream_response(request: LLMRequest) -> StreamingResponse:
 async def traces() -> list[dict[str, Any]]:
     """查询调用审计记录。"""
     return [t.model_dump() for t in get_traces()]
+
+
+@app.get("/v1/traces/stats", response_model=list[ModelUsageStats])
+async def trace_stats() -> list[ModelUsageStats]:
+    """按平台模型聚合的 Token / 成本统计（成本治理视角）。"""
+    return get_model_stats()
