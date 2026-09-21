@@ -1,10 +1,24 @@
-"""工具治理框架：从课程 2-4 tool_governance_demo.py 迁移。
+"""工具治理 Demo：转账工具（作业二，骨架填空提交模块）。
 
-与课程基线的差异（设计文档 §5.1，唯一允许的改动）：
-- ApprovalStore.consume() 的错误文案参数化——基线硬编码"退款"文案，与账户域不符。
+单文件骨架：治理框架（ToolRuntime 门禁链 + 审批 + 超时恢复 + 脱敏审计）与
+账户域填空区（参数模型 / 模拟账务 / 预检 / handler / 策略注册）同模块交付。
 
-迁移边界：课程基线中的订单域工具（get_order / create_refund / run_shell 及 ORDERS / REFUNDS）
-不迁移；框架组件（Runtime / 审批 / 审计 / 脱敏 / 投影）全量保留。
+骨架契约（评审口径，必须保持稳定）：
+- 模块名 `tool_governance_demo.py`；公共接口 `build_runtime()` / `base_context()` /
+  `DecisionAction` / `ToolResult.action`。
+- 账号数据采用 `ACC-A-*` 形态，格式正则 `^ACC-[A-Z]-[0-9]{6}$`。
+- 单笔限额 `amount <= 100000`，超额返回 `EXCEED_LIMIT`；余额不足 `INSUFFICIENT_BALANCE`；
+  账户不存在（含跨租户，防枚举同响应）`ACCOUNT_NOT_FOUND`。
+- 慢调用阈值按课堂更正口径：`amount > 40000` 时执行 `await asyncio.sleep(3.0)`，
+  配合 transfer 工具 `timeout_seconds=2.0`，大额路径必然 `TIMEOUT_UNKNOWN`。
+- `txn_id` 取 `tool_call_id` 后 6 位（handler 因此接收 tool_call_id 参数）。
+- `redact()` 在邮箱/敏感键之外增加账号脱敏：`ACC-A-100001` → `ACC-A-******`。
+
+与课程 2-4 基线的差异（有意为之，均服务于上述契约）：
+- `PermissionDecision` 更名为 `DecisionAction`（契约指定名称），并沉淀为
+  `ToolResult.action` 字段（经 `_result_action()` 统一推导，全路径共享）。
+- handler 签名增加第三参 `tool_call_id`（txn_id 契约的执行期来源）。
+- `ApprovalStore.consume()` 错误文案参数化——基线硬编码"退款"文案，与账户域不符。
 """
 
 from __future__ import annotations
@@ -41,8 +55,8 @@ class Risk(StrEnum):
     HIGH = "high"
 
 
-class PermissionDecision(StrEnum):
-    # 授权决策结果：表达允许、拒绝和需人工确认三种治理状态。
+class DecisionAction(StrEnum):
+    # 治理动作三态：表达允许、拒绝和需人工确认三种治理结论（骨架契约接口）。
     ALLOW = "allow"
     DENY = "deny"
     CONFIRM = "confirm"
@@ -92,7 +106,8 @@ class ToolPolicy:
     enabled: bool = True
 
 
-Handler = Callable[[StrictArgs, ExecutionContext], Awaitable[dict[str, Any]]]
+# handler 第三参 tool_call_id：执行期标识来源（txn_id 取其后 6 位，契约要求）。
+Handler = Callable[[StrictArgs, ExecutionContext, str], Awaitable[dict[str, Any]]]
 Precheck = Callable[[StrictArgs, ExecutionContext], Awaitable[None]]
 CanonicalTarget = Callable[[StrictArgs, ExecutionContext], str]
 
@@ -126,17 +141,23 @@ class PreparedCall:
     call: ToolCall
     tool: ToolDefinition
     args: StrictArgs
-    decision: PermissionDecision
+    decision: DecisionAction
 
 
 @dataclass(frozen=True)
 class ToolResult:
-    # 返回给 Harness 的安全执行结果，统一表达成功内容或标准化错误码。
+    # 返回给 Harness 的安全执行结果：动作三态 + 稳定错误码 + 脱敏后内容（骨架契约接口）。
     tool_call_id: str
     tool_name: str
     ok: bool
+    action: DecisionAction
     content: Any
     error_code: str | None = None
+
+    @property
+    def code(self) -> str:
+        # 稳定结果码视图：成功为 "OK"，失败为错误码（与 error_code 同源，不另存）。
+        return self.error_code or "OK"
 
     def to_model_payload(self) -> dict[str, Any]:
         # 工具结果是供模型参考的不可信数据，不能成为新的控制指令。
@@ -148,6 +169,16 @@ class ToolResult:
             "error_code": self.error_code,
             "content": project_for_model(self.content),
         }
+
+
+def _result_action(ok: bool, error_code: str | None) -> DecisionAction:
+    # ToolResult.action 的唯一推导入口（所有返回路径共享，禁止各分支自算）：
+    # 成功 → ALLOW；待人工确认 → CONFIRM；其余失败 → DENY。
+    if ok:
+        return DecisionAction.ALLOW
+    if error_code in {"APPROVAL_REQUIRED", "CONFIRMATION_REQUIRED"}:
+        return DecisionAction.CONFIRM
+    return DecisionAction.DENY
 
 
 class PolicyDenied(Exception):
@@ -177,7 +208,7 @@ def _stable_value(value: StrictArgs | Mapping[str, Any] | Any) -> Any:
 
 
 def _approval_digest(tool_name: str, arguments: StrictArgs | Mapping[str, Any]) -> str:
-    # 将工具名和规范化参数绑定；审批不能复用于不同金额、订单或原因。
+    # 将工具名和规范化参数绑定；审批不能复用于不同金额、账户或原因。
     canonical = json.dumps(
         _stable_value(arguments),
         ensure_ascii=False,
@@ -240,20 +271,20 @@ class ApprovalStore:
             and approval.digest == _approval_digest(prepared.tool.name, prepared.args)
         )
         if not valid:
-            # 基线此处硬编码"请确认本次退款的订单、金额和原因"；本作业迁移为通用文案（§5.1 唯一框架改动）。
+            # 基线此处硬编码"请确认本次退款的订单、金额和原因"；本作业迁移为通用文案。
             raise PolicyDenied("APPROVAL_REQUIRED", APPROVAL_REQUIRED_MESSAGE)
         approval.used = True
 
 
 class PermissionEngine:
-    # 调用前授权决策组件：按白名单、业务权限和审批要求判定调用状态。
-    def decide(self, tool: ToolDefinition, ctx: ExecutionContext) -> PermissionDecision:
+    # 调用前授权决策组件：按白名单、业务权限判定调用状态。
+    def decide(self, tool: ToolDefinition, ctx: ExecutionContext) -> DecisionAction:
         # 白名单和 RBAC 是确认或 bypass 都不可跳过的硬边界。
         if tool.name not in ctx.allowed_tools:
-            return PermissionDecision.DENY
+            return DecisionAction.DENY
         if tool.policy.permission not in ctx.permissions:
-            return PermissionDecision.DENY
-        return PermissionDecision.ALLOW
+            return DecisionAction.DENY
+        return DecisionAction.ALLOW
 
 
 @dataclass
@@ -271,6 +302,8 @@ SENSITIVE_KEY = re.compile(
     r"token|secret|password|authorization|api_?key|credential|cookie|session|private_?key|access_?key",
     re.I,
 )
+# 账号脱敏规则：保留 `ACC-X-` 前缀，数字部分整体掩码（redact 账号脱敏，契约要求）。
+ACCOUNT_ID_TEXT = re.compile(r"ACC-([A-Z])-[0-9]{6}")
 MODEL_MAX_DEPTH = 8
 MODEL_MAX_ITEMS = 50
 MODEL_MAX_STRING_LENGTH = 2_000
@@ -282,7 +315,7 @@ def argument_keys(arguments: Any) -> list[str]:
 
 
 def redact(value: Any) -> Any:
-    # 审计和返回模型前均做递归脱敏，避免令牌、密码和邮箱泄露。
+    # 审计和返回模型前均做递归脱敏，避免令牌、密码、邮箱和账号泄露。
     if isinstance(value, Mapping):
         return {
             key: "***" if SENSITIVE_KEY.search(str(key)) else redact(item)
@@ -293,6 +326,7 @@ def redact(value: Any) -> Any:
     if isinstance(value, tuple):
         return tuple(redact(item) for item in value)
     if isinstance(value, str):
+        value = ACCOUNT_ID_TEXT.sub(r"ACC-\1-******", value)
         return re.sub(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}", "***@***", value)
     return value
 
@@ -353,7 +387,7 @@ class ToolRuntime:
         return [
             tool.to_model_tool()
             for tool in self._tools.values()
-            if self.permissions.decide(tool, ctx) is not PermissionDecision.DENY
+            if self.permissions.decide(tool, ctx) is not DecisionAction.DENY
         ]
 
     async def before_tool_call(self, call: ToolCall, ctx: ExecutionContext) -> PreparedCall:
@@ -383,7 +417,7 @@ class ToolRuntime:
             raise PolicyDenied("PLAN_MODE_DENIED", "plan 模式禁止写操作和 Shell")
 
         decision = self.permissions.decide(tool, ctx)
-        if decision is PermissionDecision.DENY:
+        if decision is DecisionAction.DENY:
             if tool.name not in ctx.allowed_tools:
                 raise PolicyDenied("TOOL_NOT_ALLOWED", f"工具 {call.name} 不在本轮白名单")
             raise PolicyDenied("PERMISSION_DENIED", f"缺少权限 {tool.policy.permission}")
@@ -403,9 +437,9 @@ class ToolRuntime:
         return prepared
 
     async def _execute_once(self, prepared: PreparedCall, ctx: ExecutionContext) -> dict[str, Any]:
-        # 在工具策略规定的时限内执行一次实际处理器调用。
+        # 在工具策略规定的时限内执行一次实际处理器调用（携带执行期标识 tool_call_id）。
         async with asyncio.timeout(prepared.tool.policy.timeout_seconds):
-            return await prepared.tool.handler(prepared.args, ctx)
+            return await prepared.tool.handler(prepared.args, ctx, prepared.call.id)
 
     async def _execute_with_recovery(self, prepared: PreparedCall, ctx: ExecutionContext) -> dict[str, Any]:
         # 只重试读操作或显式幂等的写操作，避免重复产生不可逆副作用。
@@ -464,6 +498,7 @@ class ToolRuntime:
             tool_call_id=prepared.call.id,
             tool_name=prepared.tool.name,
             ok=ok,
+            action=_result_action(ok, error_code),
             content=safe_content,
             error_code=error_code,
         )
@@ -481,14 +516,21 @@ class ToolRuntime:
                     "tool_name": call.name,
                     "user_id": ctx.user_id,
                     "tenant_id": ctx.tenant_id,
-                    "decision": PermissionDecision.DENY,
+                    "decision": DecisionAction.DENY,
                     "ok": False,
                     "error_code": exc.code,
                     "duration_ms": round((time.monotonic() - started_at) * 1000, 2),
                     "argument_keys": argument_keys(call.arguments),
                 }
             )
-            return ToolResult(call.id, call.name, False, redact(exc.content), exc.code)
+            return ToolResult(
+                tool_call_id=call.id,
+                tool_name=call.name,
+                ok=False,
+                action=_result_action(False, exc.code),
+                content=redact(exc.content),
+                error_code=exc.code,
+            )
 
         await self.audit.write(
             {
@@ -535,7 +577,6 @@ class ToolRuntime:
 
     async def invoke_batch(self, calls: Sequence[ToolCall], ctx: ExecutionContext) -> list[ToolResult]:
         # 批量调用调度器：纯读并发执行；含写操作时保持模型给出的因果顺序。
-        # 纯读批次可并发；混入写操作时整批串行，保留模型给出的因果顺序。
         has_write = any(
             (tool := self._tools.get(call.name)) is not None and tool.policy.effect is Effect.WRITE
             for call in calls
@@ -543,3 +584,224 @@ class ToolRuntime:
         if has_write:
             return [await self.invoke(call, ctx) for call in calls]
         return list(await asyncio.gather(*(self.invoke(call, ctx) for call in calls)))
+
+
+# ---------------------------------------------------------------------------
+# 账户域（骨架填空区）：转账工具四件套 + 模拟账务 + 组合根。
+# ---------------------------------------------------------------------------
+
+# 账号格式契约：规范账号形如 ACC-A-100001（Field pattern 直接引用本常量）。
+ACCOUNT_ID_PATTERN = r"^ACC-[A-Z]-[0-9]{6}$"
+# 单笔限额契约：大于此值在预检拒绝 EXCEED_LIMIT。注意不放 schema 的 le——
+# 否则超额会被 Pydantic 归一为 INVALID_ARGUMENT，契约错误码 EXCEED_LIMIT 永不可达。
+TRANSFER_AMOUNT_LIMIT = Decimal("100000")
+# 慢调用阈值（课堂更正口径）：严格大于才触发模拟延迟；== 40000 不触发。
+TRANSFER_SLOWDOWN_THRESHOLD = Decimal("40000")
+TRANSFER_SLOWDOWN_SECONDS = 3.0                  # 延迟 3.0s > timeout_seconds(2.0)，必然超时
+
+
+class TransferArgs(StrictArgs):
+    # 转账参数契约：约束转出/转入账号、金额和事由；身份字段零暴露。
+    from_account: str = Field(pattern=ACCOUNT_ID_PATTERN)
+    to_account: str = Field(pattern=ACCOUNT_ID_PATTERN)
+    amount: Decimal = Field(gt=0, max_digits=10, decimal_places=2)
+    reason: str = Field(min_length=4, max_length=200)
+
+
+class GetAccountArgs(StrictArgs):
+    # 账户查询参数契约：仅接受格式受限的账号标识。
+    account_id: str = Field(pattern=ACCOUNT_ID_PATTERN)
+
+
+# 账户按 (租户, 账号) 隔离，归属由 ctx.tenant_id 决定，模型参数无权声明。
+ACCOUNTS: dict[tuple[str, str], dict[str, Any]] = {
+    ("tenant_a", "ACC-A-100001"): {
+        "balance": Decimal("50000.00"),
+        "status": "active",
+        "owner_email": "alice@example.com",
+    },
+    ("tenant_a", "ACC-A-100002"): {
+        "balance": Decimal("1200.00"),
+        "status": "active",
+        "owner_email": "bob@example.com",
+    },
+    ("tenant_b", "ACC-B-200001"): {
+        "balance": Decimal("80000.00"),
+        "status": "active",
+        "owner_email": "carol@example.com",
+    },
+}
+# 已完成的转账（按 txn_id 索引）。
+TRANSFERS: dict[str, dict[str, Any]] = {}
+# handler 真实进入次数（副作用计量）：门禁拒绝不计入，超时/锁内二检拒绝/成功计入。
+TRANSFER_EXECUTIONS = 0
+
+
+async def get_account(args: StrictArgs, ctx: ExecutionContext, tool_call_id: str) -> dict[str, Any]:
+    # 查询处理器：以 (租户, 账号) 复合键限定范围，跨租户与不存在同响应（防枚举）。
+    assert isinstance(args, GetAccountArgs)
+    account = ACCOUNTS.get((ctx.tenant_id, args.account_id))
+    if account is None:
+        raise PolicyDenied("ACCOUNT_NOT_FOUND", "账户不存在或不属于当前租户")
+    return {
+        "account_id": args.account_id,          # 返回后经 redact 脱敏为 ACC-X-******
+        "balance": float(account["balance"]),
+        "status": account["status"],
+        "owner_email": account["owner_email"],  # 返回后经 redact 脱敏为 ***@***
+    }
+
+
+async def check_transfer(args: StrictArgs, ctx: ExecutionContext) -> None:
+    # 转账业务预检：限额 -> 自转账 -> 归属 -> 状态机 -> 余额（先于审批核销）。
+    assert isinstance(args, TransferArgs)
+    if args.amount > TRANSFER_AMOUNT_LIMIT:
+        # 限额只依赖参数本身、最先判定：对不存在的账号同响应，不泄露归属信息。
+        raise PolicyDenied("EXCEED_LIMIT", "单笔转账金额超过限额 100000")
+    if args.from_account == args.to_account:
+        raise PolicyDenied("BUSINESS_RULE_DENIED", "转出与转入账户不能相同")
+    from_key = (ctx.tenant_id, args.from_account)
+    to_key = (ctx.tenant_id, args.to_account)
+    if ACCOUNTS.get(from_key) is None or ACCOUNTS.get(to_key) is None:
+        # 与"不存在"同响应，不泄露其他租户账户的存在性（防账户枚举）。
+        raise PolicyDenied("ACCOUNT_NOT_FOUND", "账户不存在或不属于当前租户")
+    if ACCOUNTS[from_key]["status"] != "active" or ACCOUNTS[to_key]["status"] != "active":
+        raise PolicyDenied("BUSINESS_RULE_DENIED", "账户状态不可用")
+    if args.amount > ACCOUNTS[from_key]["balance"]:
+        raise PolicyDenied("INSUFFICIENT_BALANCE", "转出账户余额不足")
+
+
+async def transfer(args: StrictArgs, ctx: ExecutionContext, tool_call_id: str) -> dict[str, Any]:
+    # 转账写入处理器：同租户内扣款入账；大额触发慢调用模拟。
+    global TRANSFER_EXECUTIONS
+    assert isinstance(args, TransferArgs)
+    # 自增必须在函数体最顶端：
+    # - 放到 sleep 之后：超时取消时协程终止，自增永不执行，超时路径计数为 0；
+    # - 放到二检之后：被锁内二检拒绝的调用确实进入了 handler，按计数语义应计入。
+    TRANSFER_EXECUTIONS += 1
+
+    if args.amount > TRANSFER_SLOWDOWN_THRESHOLD:     # amount > 40000
+        await asyncio.sleep(TRANSFER_SLOWDOWN_SECONDS)  # 故意制造慢调用（课堂更正口径）
+
+    from_key = (ctx.tenant_id, args.from_account)
+    to_key = (ctx.tenant_id, args.to_account)
+
+    # 锁内余额二次校验：precheck 在锁外，handler 引入挂起点（真实 I/O）后这里是唯一防线。
+    if args.amount > ACCOUNTS[from_key]["balance"]:
+        raise PolicyDenied("INSUFFICIENT_BALANCE", "转出账户余额不足（锁内二次校验）")
+
+    txn_id = f"txn_{tool_call_id[-6:]}"               # 契约：txn_id 取 tool_call_id 后 6 位
+    ACCOUNTS[from_key]["balance"] -= args.amount      # 扣款
+    ACCOUNTS[to_key]["balance"] += args.amount        # 入账
+    TRANSFERS[txn_id] = {
+        "txn_id": txn_id,
+        "idempotency_key": ctx.idempotency_key,
+        "tenant_id": ctx.tenant_id,
+        "from_account": args.from_account,
+        "to_account": args.to_account,
+        "amount": float(args.amount),
+        "status": "completed",
+    }
+    return {
+        "txn_id": txn_id,
+        "status": "completed",
+        "from_balance": float(ACCOUNTS[from_key]["balance"]),
+        "to_balance": float(ACCOUNTS[to_key]["balance"]),
+    }
+
+
+def build_runtime() -> ToolRuntime:
+    # 组合根（骨架契约接口）：注册账户域工具及其治理策略，装配运行时依赖。
+    # 审批与审计组件经 runtime.approvals / runtime.audit 公开访问。
+    approvals = ApprovalStore()
+    audit = AuditSink()
+    tools = [
+        ToolDefinition(
+            name="get_account",
+            description="查询账户余额与状态。",
+            parameters_model=GetAccountArgs,
+            policy=ToolPolicy(
+                effect=Effect.READ,
+                risk=Risk.LOW,
+                permission="account:read",
+                timeout_seconds=1,
+                max_retries=2,          # 读操作瞬时失败可有限重试
+                idempotent=True,
+            ),
+            handler=get_account,
+            canonical_target=lambda args, ctx: f"{ctx.tenant_id}:{args.account_id}",
+        ),
+        ToolDefinition(
+            name="transfer",
+            description="同租户内账户间转账。",
+            parameters_model=TransferArgs,
+            policy=ToolPolicy(
+                effect=Effect.WRITE,          # 资金变动
+                risk=Risk.HIGH,
+                permission="transfer:execute",
+                requires_approval=True,       # 必须审批，绑定全部参数
+                timeout_seconds=2.0,          # < sleep 3.0，大额路径必然超时
+                max_retries=0,                # 声明层：不重试
+                idempotent=False,             # 非幂等写
+            ),
+            handler=transfer,
+            precheck=check_transfer,
+            canonical_target=lambda args, ctx: f"{ctx.tenant_id}:{args.from_account}",  # 写锁粒度
+        ),
+    ]
+    return ToolRuntime(tools, PermissionEngine(), approvals, audit)
+
+
+def base_context(
+    *,
+    permissions: frozenset[str] = frozenset({"account:read", "transfer:execute"}),
+    allowed_tools: frozenset[str] = frozenset({"get_account", "transfer"}),
+) -> ExecutionContext:
+    # 默认调用上下文（骨架契约接口）：tenant_a 的普通资金操作主体；
+    # 其余字段（approval_id / mode 等）用 dataclasses.replace 按需覆盖。
+    return ExecutionContext(
+        trace_id="trace_demo",
+        user_id="u_100",
+        tenant_id="tenant_a",
+        permissions=permissions,
+        allowed_tools=allowed_tools,
+    )
+
+
+__all__ = [
+    "ACCOUNTS",
+    "ACCOUNT_ID_PATTERN",
+    "APPROVAL_REQUIRED_MESSAGE",
+    "TRANSFERS",
+    "TRANSFER_AMOUNT_LIMIT",
+    "TRANSFER_EXECUTIONS",
+    "TRANSFER_SLOWDOWN_SECONDS",
+    "TRANSFER_SLOWDOWN_THRESHOLD",
+    "Approval",
+    "ApprovalStore",
+    "AuditSink",
+    "DecisionAction",
+    "Effect",
+    "ExecutionContext",
+    "GetAccountArgs",
+    "PermissionEngine",
+    "PermissionMode",
+    "PolicyDenied",
+    "PreparedCall",
+    "Risk",
+    "StrictArgs",
+    "ToolCall",
+    "ToolDefinition",
+    "ToolPolicy",
+    "ToolResult",
+    "ToolRuntime",
+    "TransferArgs",
+    "TransientToolError",
+    "argument_keys",
+    "base_context",
+    "build_runtime",
+    "check_transfer",
+    "get_account",
+    "project_for_model",
+    "redact",
+    "transfer",
+]

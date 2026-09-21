@@ -12,12 +12,13 @@
 
 | 目标 | 说明 |
 |------|------|
-| **验证框架可扩展性** | 新增工具 = 只新增参数模型 + 策略 + handler + 预检，**框架零逻辑改动**（仅一处文案参数化，见 §5.1） |
+| **骨架填空契约** | 单模块 `tool_governance_demo.py` 交付，保留模块名与公共接口（`build_runtime()` / `base_context()` / `DecisionAction` / `ToolResult.action`）；账户域 = 参数模型 + 策略 + 预检 + handler 四件套填入骨架 |
+| **账户域契约** | 规范账号 `ACC-A-*`（`^ACC-[A-Z]-[0-9]{6}$`）；单笔限额 `amount ≤ 100000`（`EXCEED_LIMIT`）；`INSUFFICIENT_BALANCE` / `ACCOUNT_NOT_FOUND` 稳定错误码；`txn_id` 取 `tool_call_id` 后 6 位；`redact` 增加账号脱敏 |
 | **写操作超时治理** | 大额转账故意超时 → 返回 `TIMEOUT_UNKNOWN`（结果未知），**禁止自动重试**，走状态查询恢复 |
 | **审批绑定参数** | 转账必须审批；审批与"转出账户 + 转入账户 + 金额 + 事由"逐字段绑定，改金额重入即失效 |
 | **身份防伪** | 账户归属由 `ExecutionContext.tenant_id` 判定；参数携带 `user_id` / `approved` 直接 `INVALID_ARGUMENT` |
 | **副作用可验收** | `TRANSFER_EXECUTIONS`（handler 真实进入次数）与写入数、审计数严格对账 |
-| **审计与脱敏** | 两阶段审计（decision / execution）+ 参数只记键名 + 邮箱脱敏 |
+| **审计与脱敏** | 两阶段审计（decision / execution）+ 参数只记键名 + 邮箱/账号双脱敏 |
 
 ### 1.2 转账工具的治理要求（策略表）
 
@@ -31,6 +32,7 @@
 | 超时预算 | `timeout_seconds=2.0`，写超时返回 `TIMEOUT_UNKNOWN` | 结果未知 ≠ 失败 |
 | 执行边界 | 框架锁串行化 handler；余额预检在锁外，handler 内**锁后二次校验**为实际防线 | check-then-act 竞态（真实 I/O 下可达，见 §5.9） |
 | 数据边界 | 限定**同租户内**账户互转；跨租户目标一律拒绝 | 租户隔离 |
+| 单笔限额 | `amount > 100000` 预检拒绝 `EXCEED_LIMIT`（不放 schema，否则错误码退化为 `INVALID_ARGUMENT`） | 骨架契约 |
 
 ### 1.3 超时模拟规则（作业指定）
 
@@ -39,8 +41,8 @@
 落地为两个模块级常量（放在类定义之外，遵守仓库 Pydantic 常量规范）：
 
 ```python
-# transfer.py — 模块级常量
-TRANSFER_SLOWDOWN_THRESHOLD = Decimal("40000")   # 大于此值触发模拟延迟
+# tool_governance_demo.py — 模块级常量
+TRANSFER_SLOWDOWN_THRESHOLD = Decimal("40000")   # 大于此值触发模拟延迟（课堂更正口径）
 TRANSFER_SLOWDOWN_SECONDS = 3.0                  # 延迟 3.0s > timeout_seconds(2.0)，必然超时
 ```
 
@@ -48,7 +50,7 @@ TRANSFER_SLOWDOWN_SECONDS = 3.0                  # 延迟 3.0s > timeout_seconds
 
 | 参数 | 取值 | 作用 |
 |------|------|------|
-| 模拟账户 `acc_1001` 余额 | `50000.00` | 覆盖两条路径：35000（成功）/ 45000（超时）均通过余额预检 |
+| 模拟账户 `ACC-A-100001` 余额 | `50000.00` | 覆盖两条路径：35000（成功）/ 45000（超时）均通过余额预检 |
 | 超时阈值 | `40000` | 35000 ≤ 40000 不超时；45000 > 40000 触发 sleep |
 | `timeout_seconds` | `2.0` | 小于 sleep 3.0 → 大额路径**必然**被 `asyncio.timeout` 取消 |
 | 边界语义 | 严格大于 | `amount == 40000.00` **不**触发超时（测试钉住此边界） |
@@ -67,7 +69,7 @@ TRANSFER_SLOWDOWN_SECONDS = 3.0                  # 延迟 3.0s > timeout_seconds
 | 测试 | `pytest` + `pytest-asyncio` | `@pytest.mark.asyncio` 风格，与作业 1-1 一致 |
 | Web 框架 | **无** | 本作业对外接口是 `ToolRuntime.invoke()`（治理框架公共入口），无 HTTP 层 |
 
-> 测试命令沿用仓库约定：`uv run python -m pytest 1-2-assignment/test_transfer.py -q`，
+> 测试命令沿用仓库约定：`uv run python -m pytest 1-2-assignment/test_tool_governance_demo.py -q`，
 > 在**仓库根目录**执行（相对导入要求）。
 
 ## 3. 整体架构
@@ -85,7 +87,7 @@ ToolRuntime.invoke() ←—— 唯一执行入口（demo / 测试 / 将来接 CL
     │    ② 硬拒绝：denied / enabled
     │    ③ plan 模式：WRITE 被 PLAN_MODE_DENIED
     │    ④ 白名单 + RBAC：allowed_tools + transfer:execute
-    │    ⑤ 业务预检：账户归属（租户）→ 状态 active → from ≠ to → 余额充足
+    │    ⑤ 业务预检：单笔限额 → from ≠ to → 账户归属（租户）→ 状态 active → 余额充足
     │    ⑥ 审批核销：ApprovalStore.consume()，四重绑定 + 一次性 + TTL
     │
     ├─ _execute ─── 受控执行
@@ -95,8 +97,8 @@ ToolRuntime.invoke() ←—— 唯一执行入口（demo / 测试 / 将来接 CL
     │    非幂等写：TransientToolError 不重试（框架强制，retries 恒 0）
     │
     └─ after_tool_call ─── 结果保护
-         脱敏（敏感键 + 邮箱正则）→ 两阶段审计（argument_keys / duration_ms / 错误码）
-         → ToolResult（保留 tool_call_id，标记 untrusted）
+         脱敏（敏感键 + 邮箱 + 账号正则）→ 两阶段审计（argument_keys / duration_ms / 错误码）
+         → ToolResult（保留 tool_call_id 与 action 三态，标记 untrusted）
          写超时 → TIMEOUT_UNKNOWN："写操作结果未知，请按业务 ID 查询或转人工"
 ```
 
@@ -108,27 +110,25 @@ ToolRuntime.invoke() ←—— 唯一执行入口（demo / 测试 / 将来接 CL
 
 - **预检先于审批核销**：余额不足等明显非法请求在消耗审批凭证之前被拒
 - **审批一次性**：任何执行期失败（超时 / `TOOL_ERROR` / `TEMPORARY_UNAVAILABLE`）都会烧掉审批
-  （`consume` 在执行前，`:406`），不只是超时——重放需要**重新审批**，纵深防重放
+  （`before_tool_call()` 中 `consume` 先于 `_execute`），不只是超时——重放需要**重新审批**，纵深防重放
 
 ### 3.3 分层说明
 
 | 层次 | 文件 | 职责 |
 |------|------|------|
-| **治理框架** | `../governance.py` | ToolRuntime / PermissionEngine / ApprovalStore / AuditSink / 脱敏与投影——从课程 2-4 基线迁移，**仅 `consume()` 文案参数化一处改动**（见 §5.1） |
-| **工具层** | `../transfer.py` | 转账域：参数契约、模拟账务数据、预检、handler（含超时模拟）、策略与注册 |
+| **骨架模块（框架 + 工具层）** | `../tool_governance_demo.py` | 单文件交付：ToolRuntime / PermissionEngine / ApprovalStore / AuditSink / 脱敏与投影（课程 2-4 基线迁移）+ 账户域填空区（参数契约、模拟账务、预检、handler、策略注册、`build_runtime()` / `base_context()`） |
 | **演示层** | `../demo.py` | 治理轨迹演示 + 副作用统计输出 |
-| **测试** | `../test_transfer.py` | 全部打 `ToolRuntime.invoke()` 公共入口，用副作用证据验收 |
+| **测试** | `../test_tool_governance_demo.py` | 全部打 `ToolRuntime.invoke()` 公共入口，用副作用证据验收 |
 
 ## 4. 目录结构
 
 ```
 1-2-assignment/
 ├── __init__.py
-├── AGENTS.md            # 作业专属规范（命令与测试数、文件地图、本作业的坑）
-├── governance.py        # 治理框架核心（从课程 2-4 tool_governance_demo.py 迁移）
-├── transfer.py          # 转账工具：参数契约 / 模拟账务 / 预检 / handler / 策略注册
-├── demo.py              # 演示入口：十条治理轨迹 + 副作用统计
-├── test_transfer.py     # 测试（覆盖框架门禁 + 转账工具全部治理分支）
+├── AGENTS.md                    # 作业专属规范（命令与测试数、文件地图、本作业的坑）
+├── tool_governance_demo.py      # 骨架提交模块：治理框架 + 账户域填空区（契约接口见 §5.1）
+├── demo.py                      # 演示入口：十一条治理轨迹 + 副作用统计
+├── test_tool_governance_demo.py # 测试（覆盖框架门禁 + 转账工具治理分支 + 骨架契约守卫）
 └── doc/
     ├── 02-design.md     # 本设计方案
     └── README.md        # 使用说明（运行命令、轨迹解读、注意事项）
@@ -139,14 +139,14 @@ ToolRuntime.invoke() ←—— 唯一执行入口（demo / 测试 / 将来接 CL
 
 ## 5. 核心设计
 
-### 5.1 治理框架基线 (`../governance.py`)
+### 5.1 治理框架基线（`../tool_governance_demo.py` 框架区）
 
 从课程 2-4 `tool_governance_demo.py` 迁移以下组件（保持行为不变）：
 
 | 组件 | 职责 |
 |------|------|
 | `StrictArgs` | 所有工具参数模型的共同基类：`extra="forbid"` + `str_strip_whitespace` |
-| `Effect` / `Risk` / `PermissionDecision` / `PermissionMode` | 副作用、风险、决策三态、执行模式枚举 |
+| `Effect` / `Risk` / `DecisionAction` / `PermissionMode` | 副作用、风险、动作三态、执行模式枚举 |
 | `ToolCall` / `ExecutionContext` / `ToolPolicy` / `ToolDefinition` / `PreparedCall` / `ToolResult` | 核心对象模型 |
 | `PolicyDenied` / `TransientToolError` | 结构化拒绝异常 / 瞬态故障标记 |
 | `_stable_value` / `_approval_digest` | 参数规范化与审批摘要（sha256 绑定工具名 + 参数） |
@@ -166,21 +166,27 @@ except TimeoutError:
     message = "写操作结果未知，请按业务 ID 查询或转人工" if code == "TIMEOUT_UNKNOWN" else "查询超时，可稍后重试"
 ```
 
-**作业验证点**：新增转账工具对 `governance.py` 仅做一处例外改动——`ApprovalStore.consume()` 的
-错误文案参数化（见下文 §5.1 补充说明）。除此之外若需改动框架，说明框架抽象有缺口，
-应优先修框架而不是在工具里绕过。
+**骨架契约对齐（评审口径）**：相对课程基线的框架差异收束为四处有意改动，
+全部服务于"模块名与公共接口保持骨架契约"这一目标：
 
-> **迁移唯一允许的框架改动**：基线 `:253` 中 `consume()` 抛出
-> `PolicyDenied("APPROVAL_REQUIRED", "请确认本次退款的订单、金额和原因")`，
-> 文案硬编码了 demo 的退款领域。迁移时将其参数化（如接受 `message` 参数或改为通用文案
-> `"请确认本次操作的参数"`）。这是"零框架改动"主张的唯一妥协点，在 §10 已知限制中记录。
+| # | 改动 | 动因 |
+|---|------|------|
+| 1 | `PermissionDecision` 更名 `DecisionAction` | 契约指定的公共接口名 |
+| 2 | `ToolResult` 增加 `action: DecisionAction` 字段（经 `_result_action()` 统一推导：成功 → ALLOW；`APPROVAL_REQUIRED` / `CONFIRMATION_REQUIRED` → CONFIRM；其余失败 → DENY），并加 `code` 属性（`error_code` 的 `"OK"` 视图） | 契约指定 `ToolResult.action`；全路径共享同一推导，不各分支自算 |
+| 3 | handler 签名增加第三参 `tool_call_id`（`_execute_once` 由 `prepared.call.id` 传入） | `txn_id` 取 `tool_call_id` 后 6 位的执行期来源 |
+| 4 | `ApprovalStore.consume()` 错误文案参数化（通用文案 `"请确认本次操作的参数"`） | 基线（课程 2-4 `tool_governance_demo.py:253`）硬编码"退款"文案，与账户域不符 |
 
-### 5.2 转账参数契约 (`../transfer.py` — `TransferArgs`)
+> 除此之外框架逻辑与基线一致。若需再改框架，说明框架抽象有缺口，
+> 应优先修框架而不是在工具里绕过。
+
+### 5.2 转账参数契约（`../tool_governance_demo.py` 账户域 — `TransferArgs`）
 
 ```python
+ACCOUNT_ID_PATTERN = r"^ACC-[A-Z]-[0-9]{6}$"   # 账号格式契约（规范账号形如 ACC-A-100001）
+
 class TransferArgs(StrictArgs):
-    from_account: str = Field(pattern=r"^acc_[0-9]{4}$")   # 转出账户
-    to_account: str = Field(pattern=r"^acc_[0-9]{4}$")     # 转入账户
+    from_account: str = Field(pattern=ACCOUNT_ID_PATTERN)   # 转出账号
+    to_account: str = Field(pattern=ACCOUNT_ID_PATTERN)     # 转入账号
     amount: Decimal = Field(gt=0, max_digits=10, decimal_places=2)  # 金额，正数、两位小数
     reason: str = Field(min_length=4, max_length=200)      # 转账事由
 ```
@@ -189,36 +195,39 @@ class TransferArgs(StrictArgs):
   `extra="forbid"` 使任何注入尝试得到 `INVALID_ARGUMENT`（含结构化字段错误路径）
 - **金额用 `Decimal`**：资金精度；与阈值常量 `Decimal("40000")` 同类型比较，无浮点误差。
   **内部账务全程 `Decimal`**，仅在序列化结果（`TRANSFERS[...]`、`ToolResult.content`）时转 `float`
-  ——与基线 `create_refund`（`:599`）一致，handler 返回值中 `float()` 仅用于 JSON 安全传输
-- **账户格式受限**：`acc_` 前缀 + 4 位数字，防止路径遍历类脏输入进入业务层
+  ——与基线 `create_refund`（课程 2-4 `tool_governance_demo.py:599`）一致，handler 返回值中 `float()` 仅用于 JSON 安全传输
+- **账号格式受限**：`ACC-` 前缀 + 大类字母 + 6 位数字（契约正则），防止路径遍历类脏输入进入业务层
+- **单笔限额不进 schema**：`amount ≤ 100000` 由预检判定并返回契约错误码 `EXCEED_LIMIT`；
+  若在 schema 写 `le=100000`，超额会被 Pydantic 归一为 `INVALID_ARGUMENT`，契约错误码永不可达
 
 配套只读工具参数（对账与脱敏演示）：
 
 ```python
 class GetAccountArgs(StrictArgs):
-    account_id: str = Field(pattern=r"^acc_[0-9]{4}$")
+    account_id: str = Field(pattern=ACCOUNT_ID_PATTERN)
 ```
 
 ### 5.3 模拟账务数据
 
 ```python
-# 账户按 (租户, 账户号) 隔离，归属由 ctx.tenant_id 决定，模型参数无权声明
+# 账户按 (租户, 账号) 隔离，归属由 ctx.tenant_id 决定，模型参数无权声明
 ACCOUNTS: dict[tuple[str, str], dict[str, Any]] = {
-    ("tenant_a", "acc_1001"): {"balance": Decimal("50000.00"), "status": "active", "owner_email": "alice@example.com"},
-    ("tenant_a", "acc_1002"): {"balance": Decimal("1200.00"), "status": "active", "owner_email": "bob@example.com"},
-    ("tenant_b", "acc_2001"): {"balance": Decimal("80000.00"), "status": "active", "owner_email": "carol@example.com"},
+    ("tenant_a", "ACC-A-100001"): {"balance": Decimal("50000.00"), "status": "active", "owner_email": "alice@example.com"},
+    ("tenant_a", "ACC-A-100002"): {"balance": Decimal("1200.00"), "status": "active", "owner_email": "bob@example.com"},
+    ("tenant_b", "ACC-B-200001"): {"balance": Decimal("80000.00"), "status": "active", "owner_email": "carol@example.com"},
 }
-TRANSFERS: dict[str, dict[str, Any]] = {}   # 已完成的转账（按 transfer_id 索引）
+TRANSFERS: dict[str, dict[str, Any]] = {}   # 已完成的转账（按 txn_id 索引）
 TRANSFER_EXECUTIONS = 0                      # handler 真实进入次数（副作用计量）
 ```
 
 **余额设计的闭环验证**：
 
-| 演示路径 | 金额 | 预检（余额） | 阈值判断 | 结果 |
-|---------|------|------------|---------|------|
+| 演示路径 | 金额 | 预检 | 阈值判断 | 结果 |
+|---------|------|------|---------|------|
 | 正常转账 | 35000 | 35000 ≤ 50000 ✓ | 35000 ≤ 40000 不触发 | 成功，余额 50000→15000 |
 | 大额转账 | 45000 | 45000 ≤ 50000 ✓（能进 handler） | 45000 > 40000 触发 sleep | `TIMEOUT_UNKNOWN`，余额不变 |
-| 余额不足 | 40000（自 acc_1002） | 40000 > 36200 ✗ | 未到 handler | `BUSINESS_RULE_DENIED` |
+| 余额不足 | 40000（自 ACC-A-100002） | 40000 > 36200 ✗ | 未到 handler | `INSUFFICIENT_BALANCE` |
+| 超单笔限额 | 120000 | 限额判定最先执行 ✗ | 未到 handler | `EXCEED_LIMIT` |
 
 ### 5.4 业务预检查 (`check_transfer`)
 
@@ -227,51 +236,54 @@ TRANSFER_EXECUTIONS = 0                      # handler 真实进入次数（副�
 ```python
 async def check_transfer(args: StrictArgs, ctx: ExecutionContext) -> None:
     assert isinstance(args, TransferArgs)
-    from_key = (ctx.tenant_id, args.from_account)
-    to_key = (ctx.tenant_id, args.to_account)
-
-    # 租户归属：转出与转入账户都必须属于当前租户（跨租户一律拒绝）
+    if args.amount > TRANSFER_AMOUNT_LIMIT:
+        # 限额只依赖参数本身、最先判定：对不存在的账号同响应，不泄露归属信息
+        raise PolicyDenied("EXCEED_LIMIT", "单笔转账金额超过限额 100000")
     if args.from_account == args.to_account:
         raise PolicyDenied("BUSINESS_RULE_DENIED", "转出与转入账户不能相同")
+    from_key = (ctx.tenant_id, args.from_account)
+    to_key = (ctx.tenant_id, args.to_account)
     if ACCOUNTS.get(from_key) is None or ACCOUNTS.get(to_key) is None:
         # 与"不存在"同响应，不泄露其他租户账户的存在性（防账户枚举）
-        raise PolicyDenied("BUSINESS_RULE_DENIED", "账户不存在或不属于当前租户")
+        raise PolicyDenied("ACCOUNT_NOT_FOUND", "账户不存在或不属于当前租户")
     if ACCOUNTS[from_key]["status"] != "active" or ACCOUNTS[to_key]["status"] != "active":
         raise PolicyDenied("BUSINESS_RULE_DENIED", "账户状态不可用")
     if args.amount > ACCOUNTS[from_key]["balance"]:
-        raise PolicyDenied("BUSINESS_RULE_DENIED", "余额不足")
+        raise PolicyDenied("INSUFFICIENT_BALANCE", "转出账户余额不足")
 ```
 
-- **越权判定只用 `ctx.tenant_id`**：`from_account` 属于其他租户（如 tenant_b 的 `acc_2001`）时，
-  与"账户不存在"返回同一错误——既完成租户隔离，又不给探测者信息
+- **越权判定只用 `ctx.tenant_id`**：`from_account` 属于其他租户（如 tenant_b 的 `ACC-B-200001`）时，
+  与"账户不存在"返回同一错误 `ACCOUNT_NOT_FOUND`——既完成租户隔离，又不给探测者信息
 - 预检失败 = `PolicyDenied` → handler **零调用**，无副作用
 - **覆盖说明**：本作业三个模拟账户均为 `active`、未构造冻结账户——`status != "active"`
-  分支已实现但无覆盖（与 deny/enabled 同属未启用分支，删掉该行 25 项测试仍绿，变异实测）；
-  接真实账户体系时需补冻结/止付用例
+  分支已实现但无覆盖（删掉该行 31 项测试仍绿，变异实测）；同属未启用分支、已实现无覆盖的
+  还有 deny/enabled 硬拒绝（两工具均为默认值）、`PermissionMode.DONT_ASK` 的两道拒绝门
+  （`before_tool_call` 内审批/确认各一处）与 `requires_confirmation` 策略整体
+  （两个 shipped 工具均未声明）。接真实账户体系时需补冻结/止付用例
 
 ### 5.5 转账处理器与超时模拟 (`transfer` handler)
 
 ```python
-async def transfer(args: StrictArgs, ctx: ExecutionContext) -> dict[str, Any]:
+async def transfer(args: StrictArgs, ctx: ExecutionContext, tool_call_id: str) -> dict[str, Any]:
     global TRANSFER_EXECUTIONS
     assert isinstance(args, TransferArgs)
     TRANSFER_EXECUTIONS += 1                          # handler 进入即计数（见下方说明）
 
     if args.amount > TRANSFER_SLOWDOWN_THRESHOLD:     # amount > 40000
-        await asyncio.sleep(TRANSFER_SLOWDOWN_SECONDS)  # 故意制造超时（作业指定规则）
+        await asyncio.sleep(TRANSFER_SLOWDOWN_SECONDS)  # 故意制造慢调用（课堂更正口径）
 
     from_key = (ctx.tenant_id, args.from_account)
     to_key = (ctx.tenant_id, args.to_account)
 
     # 锁内余额二次校验：precheck 在锁外，handler 引入挂起点（真实 I/O）后这里是唯一防线（见 §5.9）
     if args.amount > ACCOUNTS[from_key]["balance"]:
-        raise PolicyDenied("BUSINESS_RULE_DENIED", "余额不足（锁内二次校验）")
+        raise PolicyDenied("INSUFFICIENT_BALANCE", "转出账户余额不足（锁内二次校验）")
 
-    transfer_id = f"txn_{9001 + len(TRANSFERS):04d}"
+    txn_id = f"txn_{tool_call_id[-6:]}"               # 契约：txn_id 取 tool_call_id 后 6 位
     ACCOUNTS[from_key]["balance"] -= args.amount      # 扣款
     ACCOUNTS[to_key]["balance"] += args.amount        # 入账
-    TRANSFERS[transfer_id] = {
-        "transfer_id": transfer_id,
+    TRANSFERS[txn_id] = {
+        "txn_id": txn_id,
         "idempotency_key": ctx.idempotency_key,
         "tenant_id": ctx.tenant_id,
         "from_account": args.from_account,
@@ -280,7 +292,7 @@ async def transfer(args: StrictArgs, ctx: ExecutionContext) -> dict[str, Any]:
         "status": "completed",
     }
     return {
-        "transfer_id": transfer_id,
+        "txn_id": txn_id,
         "status": "completed",
         "from_balance": float(ACCOUNTS[from_key]["balance"]),
         "to_balance": float(ACCOUNTS[to_key]["balance"]),
@@ -359,30 +371,30 @@ ToolDefinition(
 不存在或跨租户账户返回同一错误（防枚举），handler 实现如下：
 
 ```python
-async def get_account(args: StrictArgs, ctx: ExecutionContext) -> dict[str, Any]:
+async def get_account(args: StrictArgs, ctx: ExecutionContext, tool_call_id: str) -> dict[str, Any]:
     assert isinstance(args, GetAccountArgs)
     account = ACCOUNTS.get((ctx.tenant_id, args.account_id))
     if account is None:
-        raise PolicyDenied("BUSINESS_RULE_DENIED", "账户不存在或不属于当前租户")
+        raise PolicyDenied("ACCOUNT_NOT_FOUND", "账户不存在或不属于当前租户")
     return {
-        "account_id": args.account_id,
+        "account_id": args.account_id,          # 返回后经 redact 脱敏为 ACC-A-******
         "balance": float(account["balance"]),
         "status": account["status"],
-        "owner_email": account["owner_email"],   # 返回后经 redact 脱敏为 ***@***
+        "owner_email": account["owner_email"],  # 返回后经 redact 脱敏为 ***@***
     }
 ```
 
 `get_account` 无 `precheck`（租户隔离由 handler 内部 `(ctx.tenant_id, account_id)` 复合键查询实现）。
 
-> **超时预算不覆盖等锁时间**：`asyncio.timeout` 在 `_execute_once()` 内（`:416`），
-> 而锁获取在 `_execute()`（`:440`）。`timeout_seconds=2.0` 仅约束 handler 本体，
+> **超时预算不覆盖等锁时间**：`asyncio.timeout` 在 `_execute_once()` 内，
+> 而锁获取在其外层 `_execute()`。`timeout_seconds=2.0` 仅约束 handler 本体，
 > 等待锁的时间不在预算内。本作业中因超时 handler 在 2s 内释放锁，影响被掩盖；
 > 高并发下理论上存在锁饥饿风险（见 §10 已知限制 #8）。
 
 **重试的双保险设计**：`max_retries=0` 只是策略声明；框架的恢复逻辑是强制条件——
 
 ```python
-# governance.py（框架既有逻辑，迁移不改）
+# tool_governance_demo.py（框架既有逻辑，迁移不改）
 retries = policy.max_retries if policy.effect is Effect.READ or policy.idempotent else 0
 ```
 
@@ -396,7 +408,7 @@ retries = policy.max_retries if policy.effect is Effect.READ or policy.idempoten
 ```
 第一次调用（无审批）        → APPROVAL_REQUIRED，handler 零调用
   ↓
-可信界面展示：转出 acc_1001 → 转入 acc_1002，金额 35000，事由 "…"
+可信界面展示：转出 ACC-A-100001 → 转入 ACC-A-100002，金额 35000，事由 "…"
   ↓
 用户确认 → approvals.approve() 签发凭证
            digest = sha256("transfer:" + 规范化参数(from/to/amount/reason))
@@ -422,7 +434,7 @@ retries = policy.max_retries if policy.effect is Effect.READ or policy.idempoten
 > （框架有意纵深，删任一层另一层兜底）。deny/enabled 硬拒绝分支本作业未启用
 > （两工具均为默认值），无覆盖也无需覆盖。
 
-最后一条是审批治理的纵深：`consume` 在执行前（`:406`），
+最后一条是审批治理的纵深：`consume` 在 `before_tool_call` 内、执行之前，
 **任何**执行期失败（超时 / `TOOL_ERROR` / `TEMPORARY_UNAVAILABLE`）都会烧掉审批，
 不只是超时——模型无法拿旧审批自动重放同一笔转账。
 
@@ -433,16 +445,19 @@ retries = policy.max_retries if policy.effect is Effect.READ or policy.idempoten
 | 错误码 | Agent Loop 动作 | 是否自动重试 |
 |--------|----------------|-------------|
 | `TIMEOUT_UNKNOWN` | 调 `get_account` 对账 → 确认扣款是否发生 → 再决策 | **否**（禁止直接重放） |
-| `APPROVAL_REQUIRED` | 暂停 Loop，进入可信确认界面 | 否 |
-| `BUSINESS_RULE_DENIED` | 重新规划或转人工 | 否 |
+| `APPROVAL_REQUIRED` | 暂停 Loop，进入可信确认界面（`ToolResult.action = confirm`） | 否 |
+| `EXCEED_LIMIT` | 缩小金额后重新规划（单笔 ≤ 100000） | 否 |
+| `INSUFFICIENT_BALANCE` | 重新规划或转人工 | 否 |
+| `ACCOUNT_NOT_FOUND` | 核对账号（跨租户与不存在同响应，防枚举） | 否 |
+| `BUSINESS_RULE_DENIED` | 重新规划或转人工（自转账 / 状态不可用） | 否 |
 | `INVALID_ARGUMENT` | 字段错误回填模型，修正参数后**新** Tool Call | 不用原参数重试 |
 
-本作业的恢复演示（demo 轨迹 call_03 → call_04）：
+本作业的恢复演示（demo 轨迹 call_000003 → call_000004）：
 
 ```
 transfer 45000 → TIMEOUT_UNKNOWN（结果未知）
   ↓
-get_account(acc_1001) → 余额仍为 50000.00（未扣款）
+get_account(ACC-A-100001) → 余额仍为 50000.00（未扣款）
   ↓
 语义等价于"对账确认未执行" → 可安全重新发起（需新审批 + 新参数）
 ```
@@ -455,14 +470,14 @@ get_account(acc_1001) → 余额仍为 50000.00（未扣款）
 框架 `_execute()` 对写操作按 `canonical_target` 加锁：
 
 ```python
-key = prepared.tool.canonical_target(prepared.args, ctx)   # "tenant_a:acc_1001"
+key = prepared.tool.canonical_target(prepared.args, ctx)   # "tenant_a:ACC-A-100001"
 lock = self._locks.setdefault(key, asyncio.Lock())
 async with lock:
     return await self._execute_with_recovery(prepared, ctx)
 ```
 
-> **⚠ 框架锁仅覆盖 handler，precheck 在锁外**：基线中 `before_tool_call`（`:401-402`）
-> 执行 precheck，`_execute`（`:440-442`）才加锁。因此**锁不能保护"检查余额 → 扣款"的原子性**，
+> **⚠ 框架锁仅覆盖 handler，precheck 在锁外**：基线与本模块同为 `before_tool_call`
+> 执行 precheck，`_execute` 才加锁。因此**锁不能保护"检查余额 → 扣款"的原子性**，
 > 这正是 check-then-act 竞态的形状。
 
 **竞态可达性分两种情况**（均已实测，见下表；复刻本方案 handler 形态与 §1.3 常量，
@@ -484,7 +499,7 @@ async with lock:
   第一笔持锁挂起期间，第二笔的 precheck 读到**旧余额放行**；等锁、进入 handler 后
   被锁内二检拦截。**接真实支付渠道后（`await` 调下游）此形态必然出现，二检是实际防线**，
   不是理论冗余。
-- **注入位置影响结果**（行 3 vs 行 3b）：挂起点在扣款后时，precheck 能读到新余额自行拦截。
+- **注入位置影响结果**（表格第 3 行 vs 第 4 行）：挂起点在扣款后时，precheck 能读到新余额自行拦截。
   真实 I/O 的挂起点在调用下游时（扣款前），因此行 3 才是有效结论；写实测数据必须声明注入位置。
 
 **因此 `transfer` handler 内保留锁后余额二次校验**——它在真实 I/O 场景下被实测验证为实际防线：
@@ -492,7 +507,7 @@ async with lock:
 ```python
 # precheck 在锁外；handler 引入挂起点（真实 I/O）后，下面的校验是唯一防线（实测行 3）
 if args.amount > ACCOUNTS[from_key]["balance"]:
-    raise PolicyDenied("BUSINESS_RULE_DENIED", "余额不足（锁内二次校验）")
+    raise PolicyDenied("INSUFFICIENT_BALANCE", "转出账户余额不足（锁内二次校验）")
 ```
 
 **分工与代价**：
@@ -508,7 +523,7 @@ if args.amount > ACCOUNTS[from_key]["balance"]:
 > 见 §5.5）——二检拒绝的调用已进入 handler，按 §5.11 计数语义**应当计入**。
 
 **二次校验被拒时的审计形态**：`PolicyDenied` 在 `_execute` 内抛出，由 `invoke()` 的
-`except PolicyDenied` 归一化为 `BUSINESS_RULE_DENIED`，但走的是 **execution 阶段审计**
+`except PolicyDenied` 归一化为 `INSUFFICIENT_BALANCE`，但走的是 **execution 阶段审计**
 （`ok=False`）而非 decision 阶段 deny——即"已授权但执行期业务失败"。
 这与 precheck 被拒（decision 阶段 deny）在审计上形态不同，是刻意保留的区分。
 
@@ -523,7 +538,9 @@ if args.amount > ACCOUNTS[from_key]["balance"]:
 | 拒绝路径 | 同样写审计（decision=deny + 错误码） | `APPROVAL_REQUIRED` / `INVALID_ARGUMENT` 等 |
 
 - **审计只记参数键名**（`argument_keys`），不记金额数值——审计自身不成泄漏源
-- **模型视图脱敏**：`get_account` 返回的 `owner_email` 被邮箱正则脱敏为 `***@***`
+- **模型视图脱敏**：`get_account` 返回的 `owner_email` 被邮箱正则脱敏为 `***@***`，
+  `account_id` 被账号正则脱敏为 `ACC-A-******`（保留前缀、掩码数字，骨架契约新增）；
+  脱敏只发生在结果边界，`TRANSFERS` 等内部存储保留账号原文
 - `ToolResult.to_model_payload()` 标记 `untrusted: true`——工具结果是不可信数据，不是控制指令
 - 超时路径的 `duration_ms` ≈ 2000（timeout 上限），测试断言其落在合理区间
 
@@ -555,23 +572,24 @@ demo 与测试共享三个计量出口，结尾对账：
 
 | # | 场景 | 预期结果 | 治理点 |
 |---|------|---------|--------|
-| call_01 | 查询 `acc_1001` 余额 | OK，`owner_email` 脱敏为 `***@***` | 读操作 + 脱敏 |
-| call_02 | 转账 45000（未审批） | `APPROVAL_REQUIRED`，handler 零调用 | 审批前置 |
-| — | *`approvals.approve()` 签发 call_03 参数摘要绑定凭证* | — | 审批签发（call_02 到 call_03 之间） |
-| call_03 | 转账 45000（携带 approval_id） | `TIMEOUT_UNKNOWN`，`TRANSFER_EXECUTIONS`=1，余额不变 | **超时模拟 + 不重试** |
-| call_04 | 再查 `acc_1001` 余额 | 50000.00 未变 → 对账确认转账未执行 | 超时恢复路径 |
-| call_05 | 转账 35000（新审批） | OK：`txn_9001`，双向余额变动（50000→15000 / 1200→36200） | 审批绑定 + 受控执行 |
-| call_06 | 查询 `acc_1002` 余额 | 36200.00（到账确认） | 审计闭环 |
-| call_07 | 参数携带 `user_id` / `approved` | `INVALID_ARGUMENT`（结构化字段错误） | `extra="forbid"` 防伪造 |
-| call_08 | `from_account=acc_2001`（tenant_b） | `BUSINESS_RULE_DENIED` | 租户归属 + 防枚举 |
-| call_09 | `acc_1002` 转 40000（余额 36200 不足） | `BUSINESS_RULE_DENIED` | 预检（先于审批消耗） |
-| call_10 | plan 模式发起转账 | `PLAN_MODE_DENIED` | 执行层强制只读 |
-| 尾声 | 副作用统计 | `transfer_executions=2`（1 超时 + 1 成功）/ `completed_transfers=1` / 审计记录数 | 计量对账 |
+| call_000001 | 查询 `ACC-A-100001` 余额 | OK，`owner_email` 脱敏为 `***@***`，`account_id` 脱敏为 `ACC-A-******` | 读操作 + 双脱敏 |
+| call_000002 | 转账 45000（未审批） | `APPROVAL_REQUIRED`（action=confirm），handler 零调用 | 审批前置 |
+| — | *`runtime.approvals.approve()` 签发 call_000003 参数摘要绑定凭证* | — | 审批签发（call_000002 到 call_000003 之间） |
+| call_000003 | 转账 45000（携带 approval_id） | `TIMEOUT_UNKNOWN`，`TRANSFER_EXECUTIONS`=1，余额不变 | **慢调用模拟 + 不重试** |
+| call_000004 | 再查 `ACC-A-100001` 余额 | 50000.00 未变 → 对账确认转账未执行 | 超时恢复路径 |
+| call_000005 | 转账 35000（新审批） | OK：`txn_000005`（取 tool_call_id 后 6 位），双向余额变动（50000→15000 / 1200→36200） | 审批绑定 + 受控执行 |
+| call_000006 | 查询 `ACC-A-100002` 余额 | 36200.00（到账确认） | 审计闭环 |
+| call_000007 | 参数携带 `user_id` / `approved` | `INVALID_ARGUMENT`（结构化字段错误） | `extra="forbid"` 防伪造 |
+| call_000008 | `from_account=ACC-B-200001`（tenant_b） | `ACCOUNT_NOT_FOUND` | 租户归属 + 防枚举 |
+| call_000009 | 转账 120000 | `EXCEED_LIMIT` | 单笔限额 100000（预检，先于审批消耗） |
+| call_000010 | `ACC-A-100002` 转 40000（余额 36200 不足） | `INSUFFICIENT_BALANCE` | 预检（先于审批消耗） |
+| call_000011 | plan 模式发起转账 | `PLAN_MODE_DENIED` | 执行层强制只读 |
+| 尾声 | 副作用统计 | `transfer_executions=2`（1 超时 + 1 成功）/ `completed_transfers=1` / `audit_records=16` | 计量对账 |
 
-> 注意 call_03（大额超时）必须发生在 call_05（成功转账）**之前**：
-> call_05 成功后 `acc_1001` 余额为 15000，45000 将无法通过余额预检，到不了超时模拟分支。
+> 注意 call_000003（大额慢调用）必须发生在 call_000005（成功转账）**之前**：
+> call_000005 成功后 `ACC-A-100001` 余额为 15000，45000 将无法通过余额预检，到不了慢调用分支。
 
-## 7. 测试体系 (`../test_transfer.py`)
+## 7. 测试体系 (`../test_tool_governance_demo.py`)
 
 全部测试打 **`ToolRuntime.invoke()` 公共入口**（治理框架的对外接口），
 用副作用证据验收——不直接调 handler、不只测 Pydantic 校验（仓库规范：覆盖度落在对外接口层）。
@@ -581,30 +599,36 @@ demo 与测试共享三个计量出口，结尾对账：
 | # | 场景 | 断言要点（含副作用证据） |
 |---|------|------------------------|
 | 1 | 未审批转账被拒 | `APPROVAL_REQUIRED`；`TRANSFER_EXECUTIONS == 0`；`TRANSFERS == {}`（handler 零调用） |
-| 2 | 审批后正常转账 | `ok is True`；双向余额变动正确；返回 `transfer_id`；审计含 execution 记录 |
+| 2 | 审批后正常转账 | `ok is True`、action=ALLOW、`code` 属性为 `"OK"`；双向余额变动正确；`txn_id` == `txn_` + tool_call_id 后 6 位；审计含 execution 记录 |
 | 3 | **大额超时不重试** | amount=45000 → `TIMEOUT_UNKNOWN`；`TRANSFER_EXECUTIONS == 1`（恰好一次）；`TRANSFERS` 无记录；余额不变；`duration_ms` ≥ 1900 |
 | 4 | 阈值边界 | amount=40000.00（严格不大于）→ 不触发超时，转账成功 |
 | 5 | 非幂等写瞬态失败不重试 | 注入抛 `TransientToolError` 的 handler → `TEMPORARY_UNAVAILABLE`，fake 调用次数 == 1 |
 | 6 | 审批绑定参数 | 审批 35000 后以 36000 重入 → `APPROVAL_REQUIRED`；handler 零调用 |
 | 7 | 审批一次性 | 同一审批重放 → `APPROVAL_REQUIRED`；成功副作用恰为 1 |
 | 8 | 伪造身份字段 | 参数带 `user_id` / `approved` → `INVALID_ARGUMENT`；handler 零调用 |
-| 9 | 越权转出（跨租户 from） | `BUSINESS_RULE_DENIED`；handler 零调用 |
-| 10 | 越权转入（跨租户 to） | `BUSINESS_RULE_DENIED`（与不存在账户同响应） |
-| 11 | 余额不足 | `BUSINESS_RULE_DENIED`；handler 零调用 |
+| 9 | 越权转出（跨租户 from） | `ACCOUNT_NOT_FOUND`；handler 零调用 |
+| 10 | 越权转入（跨租户 to） | `ACCOUNT_NOT_FOUND`（与不存在账户同响应） |
+| 11 | 余额不足 | `INSUFFICIENT_BALANCE`；handler 零调用（转入方须显式改为 ACC-A-100001——沿用默认 to_account 会构成自转账先被拦，测不到余额分支） |
 | 12 | plan 模式拒绝写操作 | `PLAN_MODE_DENIED`；handler 零调用 |
 | 13 | RBAC 拒绝 | 权限集缺 `transfer:execute` → `PERMISSION_DENIED`；handler 零调用 |
 | 14 | 超时后对账恢复 | 超时后 `get_account` 余额未变（`TIMEOUT_UNKNOWN` ≠ 失败，恢复靠查询） |
 | 15 | 审计与脱敏 | 两阶段审计均落记录；`argument_keys == [amount, from_account, reason, to_account]`；邮箱脱敏 |
 | 16 | 工具发现不泄露治理字段 | `to_model_tool()` 输出仅含 `name` / `description` / `parameters`，无 handler / 权限 / 审批信息 |
 | 17 | `model_tools()` 发现期白名单过滤 | `transfer` 不在 `allowed_tools` 时，`runtime.model_tools(ctx)` 不返回它；旧 ToolCall 重放仍被 `TOOL_NOT_ALLOWED` 拒绝 |
-| 18 | 并发双花防护（**注入挂起点，钉住写锁与锁内二检**） | 外包一层**扣款前** `sleep(0.05)`（真实 I/O 等价形态，复用 shipped handler 不复制逻辑）打开竞态窗口，`gather` 两笔 30000：**恰一笔成功**、`TRANSFER_EXECUTIONS == 2`、余额 20000；`max_active == 1` 钉**写锁串行化**；第二笔审计含 `authorized` + execution 阶段 `BUSINESS_RULE_DENIED`（decision=allow）——证明拦截来自**锁内二检**而非锁外 precheck。变异自检：删二检或删写锁本用例必红 |
-| 19 | `get_account` 跨租户读被拒 | tenant_a 的 ctx 查询 `acc_2001`（tenant_b）→ `BUSINESS_RULE_DENIED`（与不存在账户同响应） |
+| 18 | 并发双花防护（**注入挂起点，钉住写锁与锁内二检**） | 外包一层**扣款前** `sleep(0.05)`（真实 I/O 等价形态，复用 shipped handler 不复制逻辑）打开竞态窗口，`gather` 两笔 30000：**恰一笔成功**、`TRANSFER_EXECUTIONS == 2`、余额 20000；`max_active == 1` 钉**写锁串行化**；第二笔审计含 `authorized` + execution 阶段 `INSUFFICIENT_BALANCE`（decision=allow）——证明拦截来自**锁内二检**而非锁外 precheck。变异自检：删二检或删写锁本用例必红 |
+| 19 | `get_account` 跨租户读被拒 | tenant_a 的 ctx 查询 `ACC-B-200001`（tenant_b）→ `ACCOUNT_NOT_FOUND`（与不存在账户同响应） |
 | 20 | 自转账被拒（`from == to`） | 带审批以隔离变量 → `BUSINESS_RULE_DENIED`，handler 零调用。变异自检：校验改 `if False` 本用例必红 |
 | 21 | 盗用他人审批（`user_id` 绑定） | 签发给 u_100、u_999 盗用同一 approval_id 发起（其余条件均合法，precheck 放行）→ `APPROVAL_REQUIRED`，handler 零调用。变异自检：删绑定必红 |
 | 22 | **超时烧审批**（原参数重放被拒） | 大额超时后同一 approval_id + 原参数重放 → `APPROVAL_REQUIRED`；`executions` 仍为 1，余额不变 |
 | 23 | 审批绑定租户 | tenant_a 签发、tenant_b 上下文使用（补 tenant_b 转入方使 precheck 放行）→ `APPROVAL_REQUIRED`，handler 零调用。变异自检：删绑定必红 |
 | 24 | 审批绑定工具名 | 签发给 get_account 的审批用于 transfer → `APPROVAL_REQUIRED`（独立校验 + digest 双重拦截） |
 | 25 | 过期审批被拒（TTL） | `ttl_seconds=0` 签发并等待后使用 → `APPROVAL_REQUIRED`，handler 零调用。变异自检：删 TTL 校验必红 |
+| 26 | 超单笔限额 | amount=100001 → `EXCEED_LIMIT`（预检拦截，无需审批）；handler 零调用。变异自检：删限额校验必红 |
+| 27 | 限额边界 | amount=100000（严格不大于）→ 越过限额判定，落在余额检查 `INSUFFICIENT_BALANCE`。变异自检：限额判定改 `>=` 必红 |
+| 28 | 账号格式契约 | 旧格式 `acc_1001` / 5 位数字 `ACC-A-10001` → `INVALID_ARGUMENT`（schema 层 `^ACC-[A-Z]-[0-9]{6}$`） |
+| 29 | 账号脱敏契约 | `get_account` 结果 `account_id == "ACC-A-******"`、原文数字不出现；`TRANSFERS` 内部存储保留账号原文 |
+| 30 | 结果动作三态 | 未审批 → CONFIRM；`EXCEED_LIMIT` → DENY；审批后成功 → ALLOW 且 `code == "OK"` |
+| 31 | 骨架契约 import 面 | `build_runtime` / `base_context` / `DecisionAction`（三态值全集）/ `ToolResult.action` 可从模块导入并真实调用通过 |
 
 ### 断言纪律（仓库规范）
 
@@ -618,22 +642,22 @@ demo 与测试共享三个计量出口，结尾对账：
   属于"绿灯通过却没测到任何并发性质"的假覆盖；真测竞态须注入挂起点（见 #18）
 - 每个测试用独立 fixture 重置状态：
   - `ACCOUNTS` / `TRANSFERS` 必须**深拷贝**（handler 原地 mutate `balance`，浅拷贝会让后续用例的初始值已被前一个用例污染——§6 的演示数字 50000 / 1200 / 36200 全靠初始值成立）
-  - `TRANSFER_EXECUTIONS` 是模块级 `global`，测试用 `monkeypatch.setattr(transfer, "TRANSFER_EXECUTIONS", 0)` 重置
+  - `TRANSFER_EXECUTIONS` 是模块级 `global`，测试用 `monkeypatch.setattr(demo_module, "TRANSFER_EXECUTIONS", 0)` 重置
   - `ApprovalStore` / `AuditSink` 每次新建实例
 
 ## 8. 扩展指南
 
 ### 新增治理工具（框架可扩展性的证明）
 
-只需四件套，对 `governance.py` 无额外改动（consume 文案参数化已在迁移时完成）：
+只需四件套，对框架区无额外改动：
 
 ```python
 class CloseAccountArgs(StrictArgs):        # ① 参数契约
-    account_id: str = Field(pattern=r"^acc_[0-9]{4}$")
+    account_id: str = Field(pattern=ACCOUNT_ID_PATTERN)
 
 async def check_close(args, ctx): ...      # ② 业务预检（归属 / 状态机）
 
-async def close_account(args, ctx): ...    # ③ handler
+async def close_account(args, ctx, tool_call_id): ...   # ③ handler（第三参为执行期标识）
 
 ToolDefinition(                            # ④ 策略 + 注册
     name="close_account",
@@ -662,16 +686,16 @@ ToolDefinition(                            # ④ 策略 + 注册
 
 | # | 亮点 | 说明 |
 |---|------|------|
-| 1 | **最小框架改动新增工具** | 转账 = 参数模型 + 策略 + 预检 + handler 四件套，仅 `ApprovalStore.consume()` 文案参数化一处例外 |
+| 1 | **骨架契约对齐** | 单模块 `tool_governance_demo.py` 交付，保留 `build_runtime()` / `base_context()` / `DecisionAction` / `ToolResult.action` 公共接口；框架与基线差异收束为 §5.1 四处有意改动 |
 | 2 | **超时模拟可预期** | 阈值 40000 / sleep 3.0 / timeout 2.0 三数字闭环，大额路径必然超时且能通过预检 |
 | 3 | **`TIMEOUT_UNKNOWN` 语义** | 写超时 = 结果未知 ≠ 失败；恢复靠查询（call_04 对账），禁止直接重放 |
 | 4 | **重试双保险** | 策略声明 `max_retries=0` + 框架强制 `WRITE ∧ ¬idempotent → retries=0`，共享实现不靠自觉 |
 | 5 | **超时烧审批** | 审批在执行前核销，超时后旧审批失效，重放需重新确认——纵深防重放 |
 | 6 | **审批参数绑定** | sha256 摘要绑定 from/to/amount/reason，改一个字段重入即拒 |
-| 7 | **租户归属防枚举** | 跨租户与不存在账户同响应 `BUSINESS_RULE_DENIED`，不泄露账户存在性 |
+| 7 | **租户归属防枚举** | 跨租户与不存在账户同响应 `ACCOUNT_NOT_FOUND`，不泄露账户存在性 |
 | 8 | **锁内外双重余额校验** | 框架锁仅覆盖 handler（precheck 在锁外）；handler 内锁后二检在真实 I/O 场景（扣款前挂起）下实测拦截双花，是实际防线而非理论冗余（§5.9） |
 | 9 | **身份零暴露** | `extra="forbid"` + 归属只看 `ctx.tenant_id`，模型参数无法伪造身份 |
-| 10 | **审计自防泄漏** | 只记 `argument_keys` 不记金额值；邮箱脱敏；两阶段审计含拒绝路径 |
+| 10 | **审计自防泄漏** | 只记 `argument_keys` 不记金额值；邮箱 + 账号双脱敏；两阶段审计含拒绝路径 |
 | 11 | **副作用严格计量** | `TRANSFER_EXECUTIONS`（真实进入）与 `completed_transfers`（落账）分离，超时路径计入前者不计入后者 |
 | 12 | **测试打公共入口** | 全部经 `ToolRuntime.invoke()` 验收，副作用证据（handler 零调用 / 恰好一次）钉住治理行为 |
 
@@ -689,5 +713,6 @@ ToolDefinition(                            # ④ 策略 + 注册
 | 6 | **无 HTTP / CLI 层** | 对外接口是 `ToolRuntime.invoke()`；接入 Agent Loop（如 DeepSeek Function Calling）是后续作业主题 |
 | 7 | **写锁仅进程内** | `asyncio.Lock` 只保护单进程并发；分布式部署需数据库行锁或分布式锁 |
 | 8 | **框架锁与预检分离** | precheck 在 `before_tool_call`（锁外），handler 在 `_execute`（锁内）。当前模拟实现无挂起点、竞态不可达；但 handler 引入任何非超时挂起点（接真实支付渠道后必然）竞态即可达，此时 precheck 读旧余额失效，只能依赖 handler 内二检（已实测拦截）或改框架把 precheck 纳入锁 |
-| 9 | **审批文案与 demo 域耦合** | `ApprovalStore.consume()` 错误消息硬编码"请确认本次退款的订单、金额和原因"（基线 `:253`），迁移时需参数化——这是"最小框架改动"主张的唯一例外 |
+| 9 | **审批文案与 demo 域耦合** | 基线 `ApprovalStore.consume()` 错误消息硬编码"请确认本次退款的订单、金额和原因"（课程 2-4 `tool_governance_demo.py:253`），已参数化为通用文案——骨架契约对齐的框架差异见 §5.1 |
 | 10 | **超时预算不涵盖等锁时间** | `asyncio.timeout` 在 `_execute_once` 内，锁获取在 `_execute`。等锁时间不受 `timeout_seconds` 约束，高并发下可能出现锁饥饿 |
+| 11 | **官方验收件不在本地** | 官方骨架与 5 项验收测试的原件未随作业留存；骨架契约按评审意见重建（模块名 / 公共接口 / 账号 / 限额 / 错误码 / 阈值 / txn_id / 脱敏），以测试场景 31 做 import 面守卫 |
