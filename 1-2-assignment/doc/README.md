@@ -1,95 +1,88 @@
-# 转账工具治理 — Tool Runtime 上的资金安全实践
+# 作业二：为治理框架增加“转账”工具
 
-在骨架模块 `tool_governance_demo.py`（课程 week02 治理框架 `ToolRuntime`）的账户域填空区
-接入"转账"工具，演示 Agent 调用工具时的资金安全治理：审批前置、参数绑定、一次性消费、
-单笔限额、超时治理、并发防护与审计脱敏。
+在课程官方骨架（作业文档附录一 `tool_governance_demo-无答案.py`）上完成 6 个填空任务，
+把 **参数校验 → 业务预检 → 权限判断 → 人工审批 → 超时处理 → 结果脱敏 → 审计追踪**
+这条链路跑通；治理框架本身（`PermissionEngine.decide` 九步状态机、`ToolRuntime`、
+`ApprovalStore`、`AuditSink`）保持原样，一行未改。
 
-> 设计方案详见 [02-design.md](02-design.md)。
-
-## 骨架契约（评审口径）
-
-- **单模块交付**：`tool_governance_demo.py`，公共接口 `build_runtime()` / `base_context()` /
-  `DecisionAction` / `ToolResult.action` 保持稳定，官方验收可直接 import 运行
-- **规范账号**：`ACC-A-*` 形态，格式正则 `^ACC-[A-Z]-[0-9]{6}$`
-- **单笔限额**：`amount ≤ 100000`，超额返回 `EXCEED_LIMIT`（预检判定，不进 schema）
-- **稳定错误码**：`EXCEED_LIMIT` / `INSUFFICIENT_BALANCE` / `ACCOUNT_NOT_FOUND`
-- **慢调用阈值**：课堂更正口径 `amount > 40000` → `asyncio.sleep(3.0)`
-- **`txn_id`**：取 `tool_call_id` 后 6 位（如 `call_000005` → `txn_000005`）
-- **账号脱敏**：`redact` 在邮箱/敏感键之外掩码账号（`ACC-A-100001` → `ACC-A-******`）
-
-## 核心特性
-
-- **审批前置 + 参数逐字段绑定** — 转账必须先签发与参数完全一致的审批凭证，
-  改一个字段（金额、账户、事由）即失效
-- **审批一次性消费** — 审批在执行前核销，重放同审批被拒；超时烧审批后需重新签发
-- **结果动作三态** — `ToolResult.action`：成功 `allow` / 待确认 `confirm` / 拒绝 `deny`，
-  与错误码联动（`APPROVAL_REQUIRED` → confirm）
-- **大额超时治理** — `amount > 40000` 触发 3s 模拟延迟，超过 2s 工具超时预算，
-  返回 `TIMEOUT_UNKNOWN` 且**不自动重试**（非幂等写）
-- **并发双花防护** — 框架写锁串行化 + handler 锁内余额二次校验（预检在锁外）
-- **租户隔离与防枚举** — 账户按 `(tenant, account)` 复合键隔离，跨租户与不存在同响应
-  `ACCOUNT_NOT_FOUND`
-- **审计与双脱敏** — 两阶段审计（decision + execution），审计不记参数值只记键名，
-  结果边界邮箱脱敏 `***@***` + 账号脱敏 `ACC-A-******`（内部存储保留原文）
+> 设计与实测数据见 [02-design.md](02-design.md)。
 
 ## 快速开始
 
 ```bash
-# 在仓库根目录执行
-uv sync
-uv run python 1-2-assignment/demo.py                                    # 十一条治理轨迹演示
-uv run python -m pytest 1-2-assignment/test_tool_governance_demo.py -q  # 31 项测试
+# 官方验收口径（5 项）
+uv run python -m pytest 1-2-assignment/tests/test_tool_governance.py -v -k "transfer"
+
+# 官方 5 项 + 加分 31 项
+uv run python -m pytest 1-2-assignment -q
+
+# 十一轨迹演示（末尾有审计轨迹与三口径对账；大额超时那条约 2s）
+uv run python 1-2-assignment/demo.py
 ```
 
-> `demo.py` 会真实 sleep 约 2s（大额超时场景），属预期行为。
+> 命令在**仓库根目录**执行即可。`tests/conftest.py` 用 `__file__` 定位作业目录并加入
+> `sys.path`，不需要先 `cd` 到 `1-2-assignment/`。
+>
+> 注意路径差异：作业文档第六节写的是「项目根执行 `python -m pytest tests/test_tool_governance.py`」，
+> 那是官方附件的目录布局（`tests/` 与模块同级）；本仓库把作业放在子目录，从仓库根执行时
+> 要写 `1-2-assignment/tests/...`，否则会报找不到文件（先 `cd 1-2-assignment/` 后按官方写法也能跑通）。
 
-## 演示轨迹解读
+## 骨架契约（作业规定）
 
-`demo.py` 输出 11 条 JSON 结果 + 1 条尾声统计：
+| 项 | 规格 |
+|----|------|
+| 账户预设 | `ACC-A-123456=100000.0`、`ACC-A-654321=5000.0`、`ACC-A-888888=20000.0`（tenant_a）；`ACC-B-111111=50000.0`（tenant_b） |
+| `TransferArgs` | 三字段：`from_account` / `to_account`（`^ACC-[A-Z]-[0-9]{6}$`）、`amount: float, gt=0, le=100_000` |
+| 教学区间 | `50000 < amount <= 80000` → 预检 `EXCEED_LIMIT` |
+| 余额 | 转出账户余额 < amount → `INSUFFICIENT_BALANCE` |
+| 慢调用 | `amount > 80000` → `await asyncio.sleep(3.0)`，`timeout_seconds=2.0` 必然超时 |
+| 超时码 | 非幂等写 → `TIMEOUT_UNKNOWN`，不自动重试 |
+| 返回值 | `txn_id`（`tool_call_id` 后 6 位）、`from`、`to`、`amount`、`status="accepted"` |
+| 脱敏 | `ACC-A-123456 → ACC-A-****3456`；邮箱 `***@***`；敏感键 `***` |
+
+## 链路结果对照（demo）
 
 | 轨迹 | 场景 | 结果 |
 |------|------|------|
-| call_000001 | 读账户 | OK，邮箱脱敏 `***@***` + 账号脱敏 `ACC-A-******` |
-| call_000002 | 未审批转账 | `APPROVAL_REQUIRED`（action=confirm），handler 零调用 |
-| call_000003 | 大额 45000（已审批） | `TIMEOUT_UNKNOWN`，恰好一次执行，禁止重试 |
-| call_000004 | 超时后对账 | 余额未变 → 确认转账未执行 |
-| call_000005 | 正常转账 35000（新审批） | OK，`txn_000005`，双向余额变动 50000→15000 / 1200→36200 |
-| call_000006 | 到账确认 | 查询转入方余额 36200 |
-| call_000007 | 伪造身份字段 | `INVALID_ARGUMENT`（`extra="forbid"`），结构化字段错误 |
-| call_000008 | 跨租户转出 | `ACCOUNT_NOT_FOUND`，与不存在同响应（防枚举） |
-| call_000009 | 转账 120000 | `EXCEED_LIMIT`（单笔限额 100000，预检拦截） |
-| call_000010 | 余额不足 | `INSUFFICIENT_BALANCE`（预检拦截，先于审批消耗） |
-| call_000011 | plan 模式写操作 | `PLAN_MODE_DENIED` |
+| call_01 | 查询订单 | OK，邮箱/令牌脱敏 |
+| call_02 | 转账缺审批 | CONFIRM / `APPROVAL_REQUIRED` |
+| call_03 | 模型注入 `approved`、`user_id` | DENY / `INVALID_ARGUMENT` |
+| call_04 | 60000（已审批） | DENY / `EXCEED_LIMIT` |
+| call_05 | 余额不足 30000 | DENY / `INSUFFICIENT_BALANCE` |
+| call_06 | 审批 1200 却用 9000 | CONFIRM / `APPROVAL_REQUIRED` |
+| call_tr_000007 | 1200 正常受理 | OK，`txn_id=000007` |
+| call_tr_000008 | 重放同一审批 | CONFIRM / `APPROVAL_REQUIRED` |
+| call_09 | 90000 大额 | DENY / `TIMEOUT_UNKNOWN` |
+| — | 超时前后对账 | `unchanged: true` |
+| call_11 | plan 模式写操作 | DENY / `PLAN_MODE_DENIED` |
 
-尾声统计（副作用对账）：
+尾声：`transfer_executions=2`（handler 进入 2 次：超时 + 成功）、`completed_transfers=1`
+（真正落账 1 笔）、`audit_records=13`。
 
-```json
-{"side_effects": {"transfer_executions": 2, "completed_transfers": 1}, "audit_records": 16}
-```
+## 加分项（不影响官方口径）
 
-- `transfer_executions`：handler 真实进入次数（1 次超时 + 1 次成功）
-- `completed_transfers`：真正落账的转账数（仅成功那笔）
-- 两口径分离回答"执行了几次"与"生效了几次"——超时路径计入前者、不计入后者
+- **并发双花防护**：`transfer_handler` 内按 `(tenant, from_account)` 加写锁，并在锁内二次
+  校验余额——预检在 `decide` 里、锁外执行，handler 一旦有挂起点，锁外预检就成了
+  check-then-act 竞态；测试用注入挂起点 + `gather` 两笔 3000 证明只准一笔成功。
+- **落账挂起点 `_ledger_commit()`**：真实渠道这里是 await 的账本写入。没有它，
+  "复检 → 扣款"在单事件循环里天然原子，写锁既无必要、也无法被变异测试证伪（已实测）。
+- **三口径计量**：`executions`（进入次数）与 `completed`（落账次数）分离，超时计入前者、
+  不计入后者；审计只记参数键名，不落参数值。
+- **锁按事件循环隔离且不泄漏**：`TRANSFER_LOCKS` 外层是 `weakref.WeakKeyDictionary`，
+  键为 loop 对象，loop 回收时锁桶自动消失（普通 dict 会强引用旧 loop）。
 
 ## 文件结构
 
 ```
 1-2-assignment/
-├── tool_governance_demo.py      # 骨架提交模块：治理框架 + 账户域填空区
-├── demo.py                      # 演示入口
-├── test_tool_governance_demo.py # 31 项测试（全部打 ToolRuntime.invoke() 公共入口）
+├── tool_governance_demo.py        # 官方骨架 + 任务 1-6 填空 + 加分扩展
+├── tests/
+│   ├── conftest.py                # 官方原件（PROJECT_ROOT 指向作业目录）
+│   └── test_tool_governance.py    # 官方 5 项验收测试，原样保留
+├── test_tool_governance_demo.py   # 加分套件 31 项
+├── demo.py                        # 十一轨迹演示
+├── AGENTS.md                      # 本作业的命令/坑/变异实测
 └── doc/
-    ├── 02-design.md             # 设计方案
-    └── README.md                # 本文件
+    ├── 02-design.md               # 设计与验证
+    └── README.md                  # 本文件
 ```
-
-## 注意事项
-
-- **顺序敏感**：大额超时演示必须在成功转账之前（成功后余额不足，大额过不了预检）
-- **审批签发**：`runtime.approvals.approve()` 需传入 `TransferArgs.model_validate(...)` 的
-  实参模型——与调用参数逐字段绑定；审批与审计组件经 `runtime.approvals` / `runtime.audit` 访问
-- **调用上下文**：`base_context()` 提供 tenant_a 默认上下文，其余字段用
-  `dataclasses.replace(base_context(), approval_id=..., mode=...)` 覆盖
-- **模拟数据**：账户余额为内存常量（tenant_a: ACC-A-100001=50000 / ACC-A-100002=1200；
-  tenant_b: ACC-B-200001=80000），进程重启即复位
-- 本作业不请求任何外部服务（含作业一的网关），全部在进程内完成

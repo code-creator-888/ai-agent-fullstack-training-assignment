@@ -8,14 +8,24 @@
 ## 0. 本作业命令与数字
 
 ```bash
-uv run python -m pytest 1-2-assignment/test_tool_governance_demo.py -q    # 测试（当前 31 项）
-uv run python 1-2-assignment/demo.py                                       # 十一条治理轨迹 + 副作用统计
+# 官方验收口径（作业文档第六节，5 项）
+uv run python -m pytest 1-2-assignment/tests/test_tool_governance.py -v -k "transfer"
+
+# 官方 5 项 + 加分 31 项（共 36 项，约 6s）
+uv run python -m pytest 1-2-assignment -q
+
+# 十一轨迹演示（含审计轨迹与三口径对账；大额超时那条约 2s）
+uv run python 1-2-assignment/demo.py
 ```
 
-> ⚠️ 必须在**仓库根目录**执行（`demo.py` / `test_tool_governance_demo.py` 均以 `sys.path` + 顶层模块名导入）。
-> `demo.py` 会真实 sleep 约 2s（大额慢调用场景），不是卡死。
+> 在**仓库根目录**执行即可。`tests/conftest.py` 会把作业目录加入 `sys.path`，
+> `demo.py` / 加分套件自己注入 `sys.path`，不需要先进子目录，也不要用裸 `pytest`。
+> **官方文档写的 `python -m pytest tests/test_tool_governance.py` 假定 `tests/` 在项目根；
+> 本仓库作业在子目录，从仓库根执行要带 `1-2-assignment/` 前缀，否则报找不到文件
+> （先 `cd 1-2-assignment/` 再按官方写法也能跑通，conftest 路径自适应）。**
+> 测试数量一变，同步更新此处 + `doc/02-design.md` §9 + `doc/README.md`。
 
-**本作业未安装** ruff / mypy。**测试数量一变，同步更新此处 + `doc/02-design.md` §7。**
+**本作业未安装** ruff / mypy。
 
 ---
 
@@ -23,169 +33,168 @@ uv run python 1-2-assignment/demo.py                                       # 十
 
 | 文件 | 职责 |
 |------|------|
-| `tool_governance_demo.py` | **骨架提交模块（单文件）**：治理框架（课程 `week02/2-4` 迁移）+ 账户域填空区（`TransferArgs` / `check_transfer` / `transfer` / 模拟账务 / 策略注册）+ 契约接口 `build_runtime()` / `base_context()` |
-| `demo.py` | 十一条治理轨迹演示 + 尾声副作用统计 |
-| `test_tool_governance_demo.py` | 31 项测试，全部打 `ToolRuntime.invoke()` 公共入口 |
+| `tool_governance_demo.py` | **官方骨架（935 行）+ 任务 1-6 填空 + 加分扩展**；治理框架一行未改 |
+| `tests/conftest.py` | 官方原件，仅把 `PROJECT_ROOT` 指向作业目录（作业放在子目录） |
+| `tests/test_tool_governance.py` | **官方 5 项验收测试，原样保留**，不要改断言 |
+| `test_tool_governance_demo.py` | 加分套件 31 项，全部经 `ToolRuntime.invoke` |
+| `demo.py` | 十一轨迹 + 审计轨迹 + 三口径对账 |
 | `doc/02-design.md`、`doc/README.md` | 设计与使用文档，**随代码同步** |
 
-**骨架契约（评审口径，改动须同步场景 31 守卫）**：模块名 `tool_governance_demo.py`；公共接口
-`build_runtime()` / `base_context()` / `DecisionAction` / `ToolResult.action`；账号 `^ACC-[A-Z]-[0-9]{6}$`；
-`amount ≤ 100000` → `EXCEED_LIMIT`；`INSUFFICIENT_BALANCE` / `ACCOUNT_NOT_FOUND`；慢调用阈值 40000；
-`txn_id` 取 `tool_call_id` 后 6 位；`redact` 账号脱敏。框架与基线差异收束为设计文档 §5.1 四处有意改动
-（`DecisionAction` 更名 / `ToolResult.action` / handler 第三参 `tool_call_id` / `consume()` 文案参数化）。
+**骨架契约（官方文档规定，改动即验收失败）**：账户预设 `ACC-A-123456=100000.0` /
+`ACC-A-654321=5000.0` / `ACC-A-888888=20000.0` / `ACC-B-111111=50000.0`；
+`TransferArgs` 三字段、`amount: float, gt=0, le=100_000`；教学区间 `50000 < amount <= 80000`
+→ `EXCEED_LIMIT`；`amount > 80000` → `sleep(3.0)`；`txn_id` 取 `tool_call_id` 后 6 位（无前缀）；
+`status="accepted"`；脱敏 `ACC-A-****3456`；`PermissionEngine.decide` 一行不改。
 
 ---
 
 ## 2. 本作业踩过的坑（详细记录，不要重复踩）
 
-### 2.1 `from import` 不可变全局是快照，不是引用
+### 2.1 官方骨架原件就在作业文档附录里，不要凭记忆重建
 
-`demo.py` 曾用 `from transfer import TRANSFER_EXECUTIONS` 打印尾声统计——**显示 0 而非 2**。
-int 不可变，导入时绑定的是当时值的副本；handler 里 `global TRANSFER_EXECUTIONS; += 1`
-改的是 `transfer` 模块命名空间，demo 的本地绑定**永不更新**。
-（`TRANSFERS` 是 dict，可变共享引用，所以 `len(TRANSFERS)` 恰好没错——两处一起统计时更具迷惑性。）
+上一版是"按评审纪要重建骨架"，账户、阈值、返回结构、状态机全是另一套设计，官方 5 项
+测试一条都过不了，整轮返工。**正解**：作业文档附录一/二的附件可直接下载（`lark-cli docs
++media-download --token <附件 token>`），骨架 + 5 项测试 + conftest 都是原件。
+**任何"官方口径"的改动，先落到原件上 diff，再谈设计。**
 
-**正确形态**（当前模块名为 `tool_governance_demo`）：`import tool_governance_demo as demo_module`，
-读 `demo_module.TRANSFER_EXECUTIONS`。`test_tool_governance_demo.py` 的 fixture 重置同理（monkeypatch 模块属性）。
-（反例描述的是合并前 `transfer.py` 时代的真实 bug，结论对任何模块名均成立。）
+### 2.2 教学区间的边界方向极易记反
 
-### 2.2 测"审批一次性"必须让第二笔过得了预检
+`50000 < amount <= 80000` 是**左开右闭**：`50000` 放行、`80000` 被 `EXCEED_LIMIT` 拦，
+只有 `> 80000` 才走慢调用。而 schema 的 `le=100_000` 让 `100000.1` 变成 `INVALID_ARGUMENT`
+（参数契约），**不是** `EXCEED_LIMIT`——这两个错误码分属参数层与业务层，断言前先想清楚。
 
-门禁顺序是 **precheck 在 approval consume 之前**。测审批重放时若第一笔转走 35000
-（余额 50000→15000），第二笔重放会在 precheck 就被 `INSUFFICIENT_BALANCE` 拦截，
-**根本走不到审批核销**，测不到一次性语义。要用小额（如 10000）保证第一笔成功后
-余额仍覆盖第二笔。写测试前先想清楚"哪道门先拦"。
+### 2.3 官方 5 项把审计条数与顺序钉死了
 
-### 2.3 大额超时演示的顺序约束
+`tests/test_tool_governance.py` 断言 `[(phase, code)] == [("decision","APPROVAL_REQUIRED"),
+("decision","APPROVAL_REQUIRED"), ("decision","APPROVED"), ("execution","OK")]`。
+**任何"顺手多写一条审计"的改动都会让官方用例变红**，加分扩展只能在 handler 内加计数，
+不能改审计链路。
 
-`demo.py` 里 `call_000003`（45000 慢调用演示）**必须在 `call_000005`（35000 成功）之前**——
-`call_000005` 成功后余额只剩 15000，45000 过不了余额预检，到不了慢调用分支，
-超时演示直接变成预检拒绝。
+### 2.4 `from import` 不可变全局是快照，不是引用
 
-### 2.4 测试 fixture 重置三件套
+`demo.py` 必须 `import tool_governance_demo as m` 后读 `m.SIDE_EFFECTS[...]`。
+若写 `from ... import SIDE_EFFECTS` 再读 key，虽然 dict 本身是共享引用（这次不会错），
+但一旦后续把计数换成模块级 int（如 `TRANSFER_EXECUTIONS`）就会立刻踩坑——历史上正是如此
+（`int` 导入即快照，demo 显示 0 而实际 2）。**统一经模块引用读。**
 
-`ACCOUNTS` 必须**深拷贝**（handler 原地 mutate `balance`，浅拷贝跨用例污染）、
-`TRANSFERS` 清空、`TRANSFER_EXECUTIONS` 归零——三者都经 `monkeypatch.setattr(demo_module, ...)`
-重置，不要 `from import` 后直接改（见 2.1）。
+### 2.5 护栏必须"可被证伪"，否则等于没加
 
-### 2.5 precheck 在锁外，handler 内二次校验是实际防线
+加分项第一版把写锁加在"复检→扣款"段，但这段在单事件循环里没有任何 `await`，天然原子：
+**删掉写锁，31 项测试全绿**（变异实测）。修法不是补一条 `max_active` 断言，而是把落账
+建模成真实 I/O 的挂起点 `_ledger_commit()`（`await asyncio.sleep(0)`），锁与二次校验才
+各自可被删掉后立即变红（见 §5 变异表）。**新增任何护栏前先问：删掉它，哪条测试会红？**
 
-框架锁只包 handler（`_execute`），`before_tool_call` 里的 precheck 在锁外。**结论分两态，别混着说**：
+### 2.6 写锁要按事件循环隔离
 
-- **shipped 代码（模拟实现，handler 无挂起点）下竞态不可达**：第二笔总被锁外 precheck
-  拦下（`executions == 1`，审计为 decision 阶段 deny），锁内二检一次都不执行。
-- **handler 有挂起点（扣款前真实 I/O，接支付渠道后必然出现）即可达**：探针实测
-  （`gather` 两笔 30000 + 扣款前 `sleep(0.05)`）第二笔 precheck 读旧余额放行 → 等锁 →
-  锁内二检拦截，`executions == 2`；删掉二检则两笔都成功、余额 -10000。
+官方测试每例 `asyncio.run(...)` 新建 loop；`asyncio.Lock` 首次使用会绑定 loop，
+把旧 loop 的 Lock 拿到新 loop 用会抛 "bound to a different event loop"。
+所以锁表外层**必须按 loop 分桶**，不能只有 `(tenant_id, account_id)` 键。
+分桶容器用 `weakref.WeakKeyDictionary`（键是 loop 对象）：普通 dict 以 loop 为键会强引用
+loop，36 个用例各新建一个 loop，旧 loop 连同锁永不释放；Weak 版在 loop 回收时整桶消失。
 
-**变异测试教训**：删二检 / 删写锁在旧版测试（只断"恰一笔成功"）下**全绿**——该断言被
-串行路径同样满足。现测试 #18 以注入挂起点钉住两处护栏（删二检→红、删锁→`max_active` 实测为 2、`== 1` 断言变红——删锁不改
-outcomes/executions：sleep 醒来后二检→扣款段无 await 点，先醒者原子扣完、后醒者被二检拦，
-唯一可观测差异是执行区间重叠），
-但"handler 有挂起点"仍是测试构造的前提，改 handler 时须同步评估。详见 `doc/02-design.md` §5.9。
+### 2.7 转出账户不存在时不能拿 `None` 去比较
 
-### 2.6 并发测试：gather 必要但不充分，测竞态必须注入挂起点
+`ACCOUNTS.get(key)` 缺省返回 `None`，`None < amount` 抛 `TypeError`，而这个异常发生在
+`PermissionEngine.decide` 的 `try/except PolicyDenied` 之外，会**直接打崩 `invoke`**。
+预检里用 `ACCOUNTS.get(key, 0.0)`：统一落 `INSUFFICIENT_BALANCE`，且不泄露账户是否存在。
+（官方口径只规定"转入账户不存在"报 `ACCOUNT_NOT_FOUND`，见 §6 遗留说明。）
 
-两层缺一不可：
-- 顺序 `await` 两笔不构成并发（第一笔完整结束后第二笔才开始）——必须 `asyncio.gather` 驱动；
-- **仅 gather 仍不构成并发**：shipped handler 无挂起点时，第一笔在第二笔 precheck 前
-  完整跑完，gather 与顺序执行行为无异——旧版 #18 就是这样"绿灯通过却没测到任何并发性质"
-  （把 gather 改回顺序 await 结果不变）。要真实打开竞态窗口，须在**扣款前**注入挂起点
-  （真实 I/O 的等价形态），见 #18 的 `suspended_transfer` 包装写法（复用 shipped handler，不复制逻辑）。
+### 2.8 handler 计数位置：顶端
 
-### 2.7 断言数值前先验算——差点改坏正确文档
+`SIDE_EFFECTS["transfer_executions"] += 1` 必须在函数体第一行：
+- 放到 `sleep` 之后 → 超时取消时协程终止，超时路径计数为 0（变异实测 `executions==0`）；
+- 放到锁内二检之后 → 被二检拒绝的调用明明进入了 handler 却被漏计（`executions==1`）。
 
-首轮跑测试时场景 2 断言 `ACC-A-100002 == 36500.00` 失败（实际 **36200.00**）：
-`1200 + 35000 = 36200`，写测试时把 36500 算错了；同时误判"设计文档算错"，
-准备去"修"文档——幸好文档一直是对的，未遭修改。
-**测试失败时先独立手算/拆解验算哪边正确，不要预设"文档错"或"代码错"**；
-pytest 的 actual 值就是证据，先算清再动任何一边。
+### 2.9 并发用例：`gather` 必要但不充分
 
-### 2.8 错误码细分后，“恰好同码”的巧合覆盖会显形
-
-旧契约（acc_XXXX 账号时代）里自转账与余额不足同为 `BUSINESS_RULE_DENIED`，旧场景 11 用
-`{**TRANSFER_ARGUMENTS, "from_account": "acc_1002"}`（旧默认 to 同为 acc_1002，构成 from == to
-——此处是旧契约下历史构造的复述；现行默认 to_account 为 `ACC-A-100002`，新构造见测试 #11）
-断言余额不足——实际被**自转账检查**先拦，同码巧合下全绿多年无人发现。
-拆出 `INSUFFICIENT_BALANCE` 后该用例立刻变红显形。
-**教训：门禁链上同码的多道检查会互相掩盖假覆盖；细分错误码后，每个分支的用例必须
-确认拦截点真的落在目标分支（必要时断审计阶段 / 错误消息辅助判别）。**
-（本条目为 2.x 系列新增，旧版场景 11 的构造缺陷已在重写时修复。）
+必须同时具备三件：`asyncio.gather` 驱动、**扣款前**的挂起点（外包 shipped handler 加
+`sleep(0.05)`，不复制业务逻辑）、以及能区分拦截阶段的断言（`executions==2` 证明第二笔
+进了 handler 被锁内二检拦，而不是被锁外预检拦）。把 `gather` 改回顺序 `await`，
+`executions` 会变成 1 而用例变红——这是"真的在测并发"的自检方式。
 
 ---
 
 ## 3. 本作业的语义契约与实测参考值
 
-改 `tool_governance_demo.py` 的门禁、计数、超时逻辑后，逐项实测：
+| 契约 | 期望 | 实测/断言位置 |
+|------|------|---------------|
+| 教学区间 60000 | 预检 `EXCEED_LIMIT`，handler 0 调用 | 加分 #06 |
+| 区间左界 50000 | 放行并成功（左开） | 加分 #07 |
+| 区间右界 80000 | `EXCEED_LIMIT`（右闭） | 加分 #08 |
+| 超 schema 100000.1 | `INVALID_ARGUMENT` | 官方 #1、加分 #04 |
+| 余额不足 30000（账户 20000） | `INSUFFICIENT_BALANCE`，不烧审批 | 官方 #2、加分 #24 |
+| 转出账户不存在 | `INSUFFICIENT_BALANCE`，不崩 | 加分 #10 |
+| 转入账户不存在 | `ACCOUNT_NOT_FOUND`，executions=1，余额不变 | 加分 #11 |
+| 缺审批 | `CONFIRM` + `APPROVAL_REQUIRED` | 官方 #4、加分 #17 |
+| 审批四绑定 + TTL | 用户/租户/工具/过期均 `CONFIRM` | 加分 #19–#22 |
+| 审批一次性 | 重放 `CONFIRM`，余额不再变 | 官方 #4、加分 #23 |
+| 超时 90000 | `TIMEOUT_UNKNOWN`，耗时 < 3s，余额不变，`executions=1` | 官方 #5、加分 #29 |
+| 超时烧审批 | 原参数重放 `CONFIRM` | 加分 #30 |
+| txn_id | `call_tr_000003` → `"000003"` | 官方 #4 |
+| 账号脱敏 | `ACC-A-123456` → `ACC-A-****3456` | 官方 #4、加分 #28 |
+| 并发双花（#31） | 一笔 OK 一笔 `INSUFFICIENT_BALANCE`，余额 2000，`executions=2` | 加分 #31 |
+| demo 尾声 | `transfer_executions=2 / completed_transfers=1 / audit_records=13` | `demo.py` 输出 |
 
-| 契约 | 期望 | 实测参考值 |
-|------|------|-----------|
-| 大额（>40000）超时恰好执行一次 | `TIMEOUT_UNKNOWN`，非幂等不盲重试 | `executions=1, completed=0`，审计 `duration_ms ≥ 1900` |
-| 阈值边界（== 40000） | 严格大于才触发模拟延迟 | `OK`，`executions=1` |
-| 单笔限额（> 100000） | 预检 `EXCEED_LIMIT`，无需审批 | `executions=0`（#26，变异自检：删校验必红） |
-| 限额边界（== 100000） | 严格大于才拒绝；越过限额落在余额检查 | `INSUFFICIENT_BALANCE`（#27，判定改 `>=` 必红） |
-| txn_id | 取 `tool_call_id` 后 6 位 | `call_02` → `txn_all_02`；`call_000005` → `txn_000005` |
-| 账号脱敏 | 结果边界掩码，内部存储留原文 | `ACC-A-100001` → `ACC-A-******`（#15/#29，删脱敏必红） |
-| 结果动作三态 | `ToolResult.action` 与结果联动 | 成功 ALLOW / 缺审批 CONFIRM / 其余拒绝 DENY（#1/#30，删 CONFIRM 分支必红） |
-| 误配 `max_retries=3` 的非幂等写 | 框架压回 0 | handler 恰好被调 1 次 |
-| 并发双花（#18：注入挂起点 + gather 两笔 30000） | 恰一笔成功 + 写锁串行 | `["INSUFFICIENT_BALANCE", "OK"]`，余额 20000，`executions=2`，`max_active=1` |
-| 审批一次性 | 重放同审批被拒 | 第二笔 `APPROVAL_REQUIRED`（见 2.2 的构造要求） |
-| 审批四绑定（user/tenant/tool/TTL）+ 超时烧审批 | 盗用/过期/跨租户/签错工具均拒；超时后原参数重放拒 | 全部 `APPROVAL_REQUIRED` 且 handler 零调用（#21–#25，变异自检均红；tool_name 删除后 digest 兜底属有意纵深） |
-| demo 尾声统计 | 三口径对账 | `transfer_executions=2 / completed_transfers=1 / audit_records=16` |
-
-**两口径计数语义**：`TRANSFER_EXECUTIONS` = handler 被进入几次（含超时/二检拒绝）；
-`len(TRANSFERS)` = 副作用落地几次。审计记录数 = decision 拒绝 1 条 / 到执行 2 条。
-
----
-
-## 4. 工具治理契约
-
-门禁顺序（框架钉死，不可乱序）：参数校验 → deny/enabled → plan → 白名单/RBAC →
-precheck → approval consume → confirmation → allow。
-
-| 工具 | effect / risk | 审批 | timeout | retries | 幂等 | 锁粒度（canonical_target） |
-|------|--------------|------|---------|---------|------|--------------------------|
-| `transfer` | WRITE / HIGH | 必须，绑定全部参数，一次性 | 2.0s | 0 | 否 | `tenant:from_account` |
-| `get_account` | READ / LOW | 不需要 | 1s | 2 | 是 | `tenant:account_id` |
-
-**超时模拟规则（作业指定）**：`amount > 40000` → `await asyncio.sleep(3.0)`，
-配合 `timeout_seconds=2.0` 必然 `TIMEOUT_UNKNOWN`。三个数字是闭环，改一个要连着看另外两个。
+**三口径计数语义**：`transfer_executions` = handler 进入次数（含超时/二检拒绝）；
+`completed_transfers` = `transfer` 执行阶段 `OK` 的审计条数（真正落账）。审计记录数 =
+decision 阶段条数 + execution 阶段条数。
 
 ---
 
-## 5. 本作业提交前 Checklist
+## 4. 工具治理策略（作业规定值）
 
-- [ ] `uv run python -m pytest 1-2-assignment/test_tool_governance_demo.py -q` 全绿（当前 31 项）
-- [ ] `uv run python 1-2-assignment/demo.py` 十一条轨迹 + 尾声统计与 `doc/02-design.md` §6 一致
-- [ ] 计数两口径语义未被破坏（`executions` vs `completed`，见第 3 节）
-- [ ] 可变全局状态的读写都经 `demo_module.`（见 2.1），无 `from import` 快照
-- [ ] 改 handler 签名后 grep mock：`grep -rn "def fake_\|def mock_\|def suspended_\|def flaky_" 1-2-assignment/`
-- [ ] 护栏代码（写锁 / 锁内二检 / `from == to` / 限额校验 / 账号脱敏 / CONFIRM 分支 / consume 四绑定 + TTL）
-      改动后做**变异自检**：删掉护栏跑测试，#18 / #20 / #21 / #23 / #25 / #26 / #29 / #30
-      必须变红（不变红=护栏无测试保护，见 §2.5）
-- [ ] 骨架契约接口（模块名 / `build_runtime` / `base_context` / `DecisionAction` / `ToolResult.action`）
-      未漂移——场景 31 绿即守卫通过
-- [ ] `doc/02-design.md`（模型代码块、测试项数、已知限制）+ `doc/README.md` + 本文件已同步
-- [ ] `git diff` 自查：无残留调试 `print` / 注释掉的代码
+| 工具 | effect / risk | 审批 | timeout | retries | 幂等 | canonical_target |
+|------|--------------|------|---------|---------|------|------------------|
+| `get_order` | READ / MEDIUM | 否 | 1.0s | 2 | 是 | `order_id` |
+| `create_refund` | WRITE / HIGH | 是 | 2.0s | 0 | 否 | `order_id:amount` |
+| `run_shell` | SHELL / MEDIUM | 否 | 1.0s | 0 | 否 | `command` |
+| `transfer` | WRITE / HIGH | 是 | **2.0s** | 0 | 否 | `from:to:amount` |
+
+**三个数字闭环**：`sleep(3.0)`（任务 4）> `timeout_seconds=2.0`（任务 5）→ 大额必然
+`TIMEOUT_UNKNOWN`。改一个要连着看另外两个。
+
+---
+
+## 5. 提交前 Checklist
+
+- [ ] `uv run python -m pytest 1-2-assignment -q` 全绿（当前 36 项：官方 5 + 加分 31）
+- [ ] `uv run python 1-2-assignment/demo.py` 轨迹与尾声数字与 `doc/README.md` / `doc/02-design.md` §10 一致
+- [ ] `PermissionEngine.decide` 与官方骨架逐字一致（`diff` 骨架原件，或看 `git diff` 无该段）
+- [ ] 官方 5 项测试文件未被修改（`git diff 1-2-assignment/tests/test_tool_governance.py` 为空）
+- [ ] 新增/修改护栏后做**变异自检**，逐条确认变红（见下表）
+- [ ] 动过 handler 签名后 grep mock：`grep -rn "def fake_\|def mock_\|def suspended_" 1-2-assignment/`
+- [ ] 文档三处同步：`doc/02-design.md`（测试数、已知限制）+ `doc/README.md`（轨迹表、命令）+ 本文件
+- [ ] `git diff` 自查：无残留调试 `print` / 注释掉的代码 / `MUTATION` 标记
+
+### 变异自检实测表（删护栏必须红）
+
+| 变异 | 预期红 | 实测结果 |
+|------|--------|----------|
+| 删写锁（每次新建 Lock） | #31 | `['OK','OK']` → 红 |
+| 删锁内二次校验 | #31 | `['OK','OK']` → 红 |
+| 删账号脱敏 | 官方 #4、#25、#28 | 3 项红 |
+| 区间下界 50000 → 60000 | #06 | 红 |
+| `timeout_seconds` 2.0 → 5.0 | 官方 #5、#29、#30 | 3 项红 |
+| `txn_id` 加 `txn_` 前缀 | 官方 #4 | 红 |
+| `gather` 改顺序 await | #31 | `executions==1` → 红 |
+| 计数下移到 `sleep` 之后 | #29、#30 | `executions==0` → 红 |
 
 ---
 
 ## 6. 本作业已知遗留
 
-- **全内存态**：账务、审批、审计、锁均为进程内数据结构，多 worker / 重启不共享，
-  生产需换数据库。详见 `doc/02-design.md` 第 10 节。
-- **等锁时间不占超时预算**：`asyncio.timeout` 在锁内（基线结构），锁排队久时
-  handler 实际可用预算被压缩。接真实 I/O 时需在锁外重算 deadline。
-- **超时烧审批**：`TIMEOUT_UNKNOWN` 后审批已核销（consume 先于执行），人工对账确认
-  未执行后须重新签发审批——`demo.py` 的 `call_000005` 正是用新审批 `approval_02`。
-- **handler 二检与 precheck 非共享实现**：有意取舍（框架锁结构不动，基线 precheck 在锁外），
-  代价是余额校验逻辑两处维护。详见 `doc/02-design.md` §5.9 与第 10 节限制 #8。
-- **框架与课程基线的差异为 §5.1 四处有意改动**（`DecisionAction` 更名 / `ToolResult.action` /
-  handler 第三参 `tool_call_id` / `consume()` 文案参数化）：对照基线排查问题时要记得这四点。
-- **`status != "active"` 状态机分支无覆盖**：三个模拟账户均为 active、未构造冻结账户，
-  删除该预检行 31 项仍绿（变异实测）。属"未启用分支"而非盲区，接真实账户体系时需补冻结/止付用例。
-- **其余未启用分支同样零覆盖**（均属未启用而非盲区，不在测试上硬凑）：deny/enabled 硬拒绝
-  （两工具均为默认值）、`PermissionMode.DONT_ASK` 的两道拒绝门（`before_tool_call` 内
-  审批/确认各一处）、`requires_confirmation` 策略整体（两个 shipped 工具均未声明）。
-- **官方骨架与 5 项验收测试原件不在本地**：骨架契约按评审意见重建，场景 31 为 import 面守卫；
-  若拿到官方原件，以其为准逐字段核对。
+- **全内存态**：账务、审批、审计、锁均为进程内结构，多 worker / 重启不共享，生产需换数据库。
+- **教学区间不是业务限额**：`50000 < amount <= 80000` 的 `EXCEED_LIMIT` 是课堂练习规则，
+  真实限额由 `le=100_000` 表达；不要照搬到生产。
+- **等锁时间占用超时预算**：`asyncio.timeout` 包住整个 handler（含等锁），锁排队久时
+  可用预算被压缩；接真实 I/O 需在锁外重算 deadline。
+- **锁缓存按 loop 隔离、不累积**：`TRANSFER_LOCKS` 外层是 `weakref.WeakKeyDictionary`，
+  loop 回收时锁桶自动消失；此前 `dict[(loop, tenant, account), Lock]` 版本会泄漏旧 loop。
+- **超时烧审批**：`TIMEOUT_UNKNOWN` 后审批已核销，人工对账确认未执行后须重新签发。
+- **无账户状态机**：骨架 `ACCOUNTS` 只存余额，冻结/止付分支不存在（属未实现，不是未覆盖）。
+- **from 账户不存在映射为 `INSUFFICIENT_BALANCE`**：作业只规定转入侧报 `ACCOUNT_NOT_FOUND`，
+  转出侧沿用预检语义换取"不崩 + 不泄露存在性"。
+- **锁只覆盖转出账户**：同一账户作为转入方时入账不加锁；当前内存段在挂起点后原子，
+  接真实 I/O 后需按账户集合加锁。
+- **未启用分支**：`DONT_ASK` 的确认门、危险 Shell 规则、`run_shell` 的 deny 规则在本作业
+  场景中未构造用例（骨架自带能力，不属于本作业验收范围）。
