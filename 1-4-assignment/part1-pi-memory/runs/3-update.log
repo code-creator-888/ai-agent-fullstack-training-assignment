@@ -1,0 +1,24 @@
+核对完成，记忆已更新到 v2。
+
+## 核对结果
+
+| 旧记忆 v1 的说法 | 仓库现状 | 判定 |
+|---|---|---|
+| 测试文件 `tests/test_session.py` | 该文件已不存在 | ❌ 失效 |
+| — | 新文件 `tests/auth/test_session.py`（tests/ 下多了一层 `auth/`） | 需新增 |
+| `docs/testing.md` 写的旧路径 | 已同步改为 `tests/auth/test_session.py` 及新命令 | ❌ 失效 |
+| 被测实现 `src/session.py` | `SESSION_TTL_MINUTES` / `Session` / `validate_session`，内容无变化 | ✅ 仍成立 |
+| 3 条用例（TTL==15、+15 分钟边界 True、+15分1秒 False） | 完全一致，未改 | ✅ 仍成立 |
+| 「只用 pytest、`tests/` 下 `test_` 前缀」约定 | docs/testing.md 仍这么写 | ✅ 仍成立 |
+
+实测（两个都跑过）：`uv run python -m pytest tests/auth/test_session.py -q` → 3 passed；从仓库根跑 docs 里的长路径命令 → 3 passed。
+
+## v1 → v2 差异
+
+1. **路径**：`tests/test_session.py` → `tests/auth/test_session.py`，并注明旧位置已删除。
+2. **运行命令**：两条命令的路径都换成 `tests/auth/...`。
+3. **新增结构要点**（迁移的连带影响，旧记忆没记）：测试下沉一级后，文件顶部自己做了 `sys.path.insert(0, str(Path(__file__).resolve().parents[2]))` 再 `from src.session import ...`。项目里 **没有 `pyproject.toml`、也没有 `conftest.py`**，导入完全靠这段 bootstrap —— 以后再往更深目录放测试必须同步改 `parents[2]` 这个下标，否则 import 会挂。
+4. **补充已知残留**：`tests/__pycache__/test_session.cpython-314-pytest-9.1.1.pyc` 是迁移前的旧字节码，无源文件对应，可安全删除（我没动它）。
+5. **元信息**：标题/描述/标签/tags 更新（加 `tests/auth`），`version: 2`，变更原因已写入 `.pi/project-memory/log.md`。
+
+要不要顺手清掉那个遗留的 `tests/__pycache__/`？

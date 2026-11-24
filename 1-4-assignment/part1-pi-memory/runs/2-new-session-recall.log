@@ -1,0 +1,15 @@
+记忆与仓库现状一致，无需更新。
+
+**记忆内容**（`testing/auth-service-会话测试路径与运行命令`, v1）
+- 测试文件：`tests/test_session.py`
+- 被测实现：`src/session.py`（`SESSION_TTL_MINUTES = 15`、`Session`、`validate_session`）
+- 运行命令（项目根 `auth-service` 下）：`uv run python -m pytest tests/test_session.py -q`
+- 或从仓库根：`uv run python -m pytest 1-4-assignment/part1-pi-memory/workspace/auth-service/tests/test_session.py -q`
+- 3 条用例：TTL == 15 分钟、+15 分钟边界仍有效、+15分1秒过期
+
+**核对结果**
+- `tests/test_session.py` ✅ 存在（890B，3 条用例与记忆完全对应）
+- `src/session.py` ✅ 存在，`SESSION_TTL_MINUTES = 15` 与记忆一致
+- `docs/testing.md` ✅ 存在
+
+来源核对全部 `changed=false`，记忆仍然成立，直接按上面的命令运行即可。

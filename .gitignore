@@ -25,3 +25,13 @@ Thumbs.db
 # Environment variables
 .env
 .env.local
+
+# Node（1-4 题一的 pi 扩展依赖，体积 400MB+，用 npm install 重建）
+node_modules/
+
+# 1-4 题二的索引产物（storage/vector + chunks.jsonl，用 build 重建）
+1-4-assignment/part2-rag/storage/
+
+# pi 的运行时状态（空占位，跑一次就重建；凭据永远不进仓库）
+1-4-assignment/part1-pi-memory/.pi-agent/auth.json
+1-4-assignment/part1-pi-memory/.pi-agent/models-store.json

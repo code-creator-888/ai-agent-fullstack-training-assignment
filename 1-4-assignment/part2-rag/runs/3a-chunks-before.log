@@ -1,0 +1,48 @@
+
+======== 当前索引里的分块 ========
+app/auth.py：5 块
+  - app/auth.py#chunk-00
+  - app/auth.py#chunk-01
+  - app/auth.py#chunk-02
+  - app/auth.py#chunk-03
+  - app/auth.py#chunk-04
+app/config.py：1 块
+  - app/config.py#chunk-00
+app/session.py：1 块
+  - app/session.py#chunk-00
+docs/faq.md：3 块
+  - docs/faq.md#chunk-00
+  - docs/faq.md#chunk-01
+  - docs/faq.md#chunk-02
+docs/payment-session.md：4 块
+  - docs/payment-session.md#chunk-00
+  - docs/payment-session.md#chunk-01
+  - docs/payment-session.md#chunk-02
+  - docs/payment-session.md#chunk-03
+docs/session-rules.md：5 块
+  - docs/session-rules.md#chunk-00
+  - docs/session-rules.md#chunk-01
+  - docs/session-rules.md#chunk-02
+  - docs/session-rules.md#chunk-03
+  - docs/session-rules.md#chunk-04
+docs/testing-guide.md：3 块
+  - docs/testing-guide.md#chunk-00
+  - docs/testing-guide.md#chunk-01
+  - docs/testing-guide.md#chunk-02
+history/2026-09-12-expiry-bug.md：4 块
+  - history/2026-09-12-expiry-bug.md#chunk-00
+  - history/2026-09-12-expiry-bug.md#chunk-01
+  - history/2026-09-12-expiry-bug.md#chunk-02
+  - history/2026-09-12-expiry-bug.md#chunk-03
+history/2026-10-06-logout-request.md：4 块
+  - history/2026-10-06-logout-request.md#chunk-00
+  - history/2026-10-06-logout-request.md#chunk-01
+  - history/2026-10-06-logout-request.md#chunk-02
+  - history/2026-10-06-logout-request.md#chunk-03
+tables/session-matrix.csv：1 块
+  - tables/session-matrix.csv#chunk-00
+web/release-notes-2.4.0.html：4 块
+  - web/release-notes-2.4.0.html#chunk-00
+  - web/release-notes-2.4.0.html#chunk-01
+  - web/release-notes-2.4.0.html#chunk-02
+  - web/release-notes-2.4.0.html#chunk-03

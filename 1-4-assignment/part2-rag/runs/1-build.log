@@ -1,0 +1,30 @@
+  warnings.warn(
+
+======== 建索引 ========
+语料目录：/Users/liuhw8/software/study/training-camp/ai-agent-fullstack-training-assignment/1-4-assignment/part2-rag/corpus/login
+文档数：11　分块数：35　耗时：0.68s
+每篇文档的分块数：
+  - app/auth.py: 5
+  - app/config.py: 1
+  - app/session.py: 1
+  - docs/faq.md: 3
+  - docs/payment-session.md: 4
+  - docs/session-rules.md: 5
+  - docs/testing-guide.md: 3
+  - history/2026-09-12-expiry-bug.md: 4
+  - history/2026-10-06-logout-request.md: 4
+  - tables/session-matrix.csv: 1
+  - web/release-notes-2.4.0.html: 4
+
+索引已保存：/Users/liuhw8/software/study/training-camp/ai-agent-fullstack-training-assignment/1-4-assignment/part2-rag/storage
+  向量索引：storage/vector/（向量 + 文本 + 元数据）
+  分块清单：storage/chunks.jsonl（BM25 用同一份节点重建）
+
+一条带来源的分块样例：
+  id：docs/faq.md#chunk-00
+  来源：docs/faq.md § 常见问题（FAQ）
+  正文：## 用户反馈"登录状态老是掉"
+
+1. 先确认会话有效期配置是否被改过，默认 30 分钟。
+2. 再看是不是恰好卡在到期时刻被判定为无效，检查边界用例。
+3. 最后确认前端是否在响应里正确保存了新的令牌。

@@ -1,0 +1,34 @@
+/Users/liuhw8/software/study/training-camp/ai-agent-fullstack-training-assignment/.venv/lib/python3.14/site-packages/huggingface_hub/utils/tqdm.py:176: UserWarning: Cannot enable progress bars: environment variable `HF_HUB_DISABLE_PROGRESS_BARS=1` is set and has priority.
+  warnings.warn(
+
+======== 改资料：登录会话有效期 20 → 30 分钟 ========
+  改动 app/session.py：1 处
+  改动 docs/faq.md：1 处
+  改动 docs/payment-session.md：1 处
+  改动 docs/session-rules.md：3 处
+  改动 docs/testing-guide.md：1 处
+  改动 history/2026-10-06-logout-request.md：1 处
+  改动 tables/session-matrix.csv：1 处
+  改动 web/release-notes-2.4.0.html：1 处
+
+======== 增量更新结果 ========
+重建文档：app/session.py, docs/faq.md, docs/payment-session.md, docs/session-rules.md, docs/testing-guide.md, history/2026-10-06-logout-request.md, tables/session-matrix.csv, web/release-notes-2.4.0.html
+删除旧分块：25　写入新分块：25　当前总块数：35
+耗时：0.6s
+app/session.py 现在的分块：['app/session.py#chunk-00']
+docs/faq.md 现在的分块：['docs/faq.md#chunk-00', 'docs/faq.md#chunk-01', 'docs/faq.md#chunk-02']
+docs/payment-session.md 现在的分块：['docs/payment-session.md#chunk-00', 'docs/payment-session.md#chunk-01', 'docs/payment-session.md#chunk-02', 'docs/payment-session.md#chunk-03']
+docs/session-rules.md 现在的分块：['docs/session-rules.md#chunk-00', 'docs/session-rules.md#chunk-01', 'docs/session-rules.md#chunk-02', 'docs/session-rules.md#chunk-03', 'docs/session-rules.md#chunk-04']
+docs/testing-guide.md 现在的分块：['docs/testing-guide.md#chunk-00', 'docs/testing-guide.md#chunk-01', 'docs/testing-guide.md#chunk-02']
+history/2026-10-06-logout-request.md 现在的分块：['history/2026-10-06-logout-request.md#chunk-00', 'history/2026-10-06-logout-request.md#chunk-01', 'history/2026-10-06-logout-request.md#chunk-02', 'history/2026-10-06-logout-request.md#chunk-03']
+tables/session-matrix.csv 现在的分块：['tables/session-matrix.csv#chunk-00']
+web/release-notes-2.4.0.html 现在的分块：['web/release-notes-2.4.0.html#chunk-00', 'web/release-notes-2.4.0.html#chunk-01', 'web/release-notes-2.4.0.html#chunk-02', 'web/release-notes-2.4.0.html#chunk-03']
+
+=== 校验①：30 分钟的分块数（期望 8）===
+8
+=== 校验②：20 分钟的分块数（期望 0）===
+0
+=== 校验③：120 分钟 仍是 120（期望 1）===
+1
+=== 校验④：表格里的 120 分钟原文 ===
+4:login_demo,匿名浏览会话,120 分钟,是,到期后重新签发,认证组

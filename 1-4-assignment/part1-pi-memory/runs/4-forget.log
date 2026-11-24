@@ -1,0 +1,24 @@
+已写入。
+
+- **记忆 ID**：`verification/临时记录-验证删除动作`
+- **类型**：verification
+- **来源**：`docs/testing.md`（已核对存在，是 auth-service 的测试说明）
+- **路径**：`.pi/project-memory/memories/verification/临时记录-验证删除动作.md`
+
+正文已注明这是本次验证留下的临时痕迹、无长期价值。需要我随后删掉它（`memory_forget`）就说一声。
+已删除并核验完毕。
+
+**删除**
+- 记忆 ID：`verification/临时记录-验证删除动作`
+- 原因：验证删除动作，已确认无保留价值
+- 记忆文件已移除：`.pi/project-memory/memories/verification/临时记录-验证删除动作.md`
+- 删除记录已写入 `.pi/project-memory/log.md`：
+  `2026-11-24T01:40:50.916Z · forget · verification/临时记录-验证删除动作 · 验证删除动作，已确认无保留价值`
+
+**目录复核**（`.pi/project-memory/`）
+```
+./index.md
+./log.md
+./memories/testing/auth-service-会话测试路径与运行命令.md
+```
+`index.md` 表格中也只剩 1 条：`testing/auth-service-会话测试路径与运行命令 (v2)` —— 确认那条临时记录已不在目录里。

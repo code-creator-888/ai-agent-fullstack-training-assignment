@@ -1,0 +1,52 @@
+/Users/liuhw8/software/study/training-camp/ai-agent-fullstack-training-assignment/.venv/lib/python3.14/site-packages/huggingface_hub/utils/tqdm.py:176: UserWarning: Cannot enable progress bars: environment variable `HF_HUB_DISABLE_PROGRESS_BARS=1` is set and has priority.
+  warnings.warn(
+Building prefix dict from the default dictionary ...
+Loading model from cache /var/folders/gt/rcm54mpx22d_3rstnfqv9wc80000gn/T/jieba.cache
+Loading model cost 0.237 seconds.
+Prefix dict has been built successfully.
+
+======== 查询：登录会话的有效期是多少分钟？ ========
+索引里的分块总数：35
+
+【向量检索 top-k】
+  1. [0.7994] docs/session-rules.md § 登录会话有效期规则 — ## 有效期长度 - 管理后台的登录会话有效期为 20 分钟。 - 计时方式：从签发时刻开始计算，20 分钟后到期。 - 空闲会话不自动续期，必须由用户请求触发刷新。
+  2. [0.7069] app/session.py — """登录会话的判定实现。 本模块只负责"令牌是否仍然有效"的判断，不负责签发和存储。 """ SESSION_TTL_SECONDS = 20 * 60 # 登录会话有效期，单位…
+  3. [0.6986] docs/session-rules.md § 登录会话有效期规则 — ## 续期 - 用户发起请求后，服务在响应返回前刷新 `expires_at`。 - 新的到期时间 = 请求到达时刻 + 20 分钟。
+  4. [0.6966] docs/session-rules.md § 登录会话有效期规则 — ## 不适用范围 - 本节规则只约束登录会话，不适用于支付会话、匿名浏览会话。
+  5. [0.6964] docs/payment-session.md § 支付会话规则 — ## 有效期长度 - 支付会话有效期为 5 分钟。 - 超时后订单进入 `PAY_TIMEOUT` 状态，需要用户重新下单。
+
+【BM25 检索 top-k】
+  1. [10.3010] docs/session-rules.md § 登录会话有效期规则 — ## 有效期长度 - 管理后台的登录会话有效期为 20 分钟。 - 计时方式：从签发时刻开始计算，20 分钟后到期。 - 空闲会话不自动续期，必须由用户请求触发刷新。
+  2. [9.5306] app/config.py — """项目配置。 注意：这里的 SESSION_TTL_MINUTES 是运维覆盖用的，默认值为空。 真正的默认有效期常量在 app/session.py。 """ import …
+  3. [9.3497] tables/session-matrix.csv § 表格 第 1-4 行 — 服务,会话类型,有效期,可续期,到期边界处理,负责人 login_demo,登录会话,20 分钟,是,恰好到期视为无效,认证组 pay_gateway,支付会话,5 分钟,否,到期…
+  4. [8.7124] docs/payment-session.md § 支付会话规则 — ## 有效期长度 - 支付会话有效期为 5 分钟。 - 超时后订单进入 `PAY_TIMEOUT` 状态，需要用户重新下单。
+  5. [7.9404] docs/session-rules.md — # 登录会话有效期规则 适用服务：login_demo 登录服务。
+
+【RRF 混合检索 top-k】
+  1. [0.0328] docs/session-rules.md § 登录会话有效期规则 — ## 有效期长度 - 管理后台的登录会话有效期为 20 分钟。 - 计时方式：从签发时刻开始计算，20 分钟后到期。 - 空闲会话不自动续期，必须由用户请求触发刷新。
+  2. [0.0310] docs/payment-session.md § 支付会话规则 — ## 有效期长度 - 支付会话有效期为 5 分钟。 - 超时后订单进入 `PAY_TIMEOUT` 状态，需要用户重新下单。
+  3. [0.0161] app/config.py — """项目配置。 注意：这里的 SESSION_TTL_MINUTES 是运维覆盖用的，默认值为空。 真正的默认有效期常量在 app/session.py。 """ import …
+  4. [0.0161] app/session.py — """登录会话的判定实现。 本模块只负责"令牌是否仍然有效"的判断，不负责签发和存储。 """ SESSION_TTL_SECONDS = 20 * 60 # 登录会话有效期，单位…
+  5. [0.0159] docs/session-rules.md § 登录会话有效期规则 — ## 续期 - 用户发起请求后，服务在响应返回前刷新 `expires_at`。 - 新的到期时间 = 请求到达时刻 + 20 分钟。
+
+======== 交给真实模型生成带引用的回答 ========
+模型：deepseek-v4.1-flash　耗时：1.93s（含网络）　尝试：1 次　证据条数：5
+
+**结论：登录会话有效期为 20 分钟。**
+
+依据：
+- 文档规定管理后台登录会话有效期为 20 分钟，从签发时刻起算，20 分钟后到期 [1]。
+- 代码中 `SESSION_TTL_SECONDS = 20 * 60`，即 20 分钟，与文档一致 [4]。
+- 续期时新到期时间 = 请求到达时刻 + 20 分钟，空闲不自动续期 [1][5]。
+- `app/config.py` 中的 `SESSION_TTL_MINUTES` 只是运维覆盖用、默认值为空，真正默认常量在 `app/session.py` [3][4]。
+
+说明：证据 [2] 的 5 分钟是**支付会话**的有效期，与登录会话不是同一对象，不构成冲突 [2]。
+
+引用核对：共 5 条，落在证据范围内 5 条
+  - [1] docs/session-rules.md
+  - [2] docs/payment-session.md
+  - [3] app/config.py
+  - [4] app/session.py
+  - [5] docs/session-rules.md
+
+查询总耗时：1.94s

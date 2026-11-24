@@ -1,0 +1,9 @@
+── 制造项目变化：会话测试迁到 tests/auth/test_session.py ──
+迁移后目录结构：
+docs/testing.md
+tests/__pycache__/test_session.cpython-314-pytest-9.1.1.pyc
+tests/auth/test_session.py
+
+跑新测试命令：
+...                                                                      [100%]
+3 passed in 0.01s

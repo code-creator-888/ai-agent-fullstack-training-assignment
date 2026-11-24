@@ -1,0 +1,158 @@
+已重置演示项目：/Users/liuhw8/software/study/training-camp/ai-agent-fullstack-training-assignment/1-4-assignment/part1-pi-memory/workspace/auth-service（记忆目录 .pi/project-memory 已清空）
+── 步骤1：写入（会话 A）──────────────────────────────
+已完成。
+
+**读取到的内容**
+- `tests/test_session.py`：3 条用例（TTL 常量 == 15、+15 分钟边界仍有效、+15分1秒过期）
+- `docs/testing.md`：测试文件路径、运行命令、只用 pytest 的约定
+
+**运行命令（两条都实测通过，3 passed）**
+- 在 `auth-service` 目录下：`uv run python -m pytest tests/test_session.py -q`
+- 在 training-assignment 仓库根下（docs 原文写法）：`uv run python -m pytest 1-4-assignment/part1-pi-memory/workspace/auth-service/tests/test_session.py -q`
+
+**实际保存路径**
+```
+/Users/liuhw8/software/study/training-camp/ai-agent-fullstack-training-assignment/1-4-assignment/part1-pi-memory/workspace/auth-service/.pi/project-memory/memories/testing/auth-service-会话测试路径与运行命令.md
+```
+记忆 ID `testing/session-test-path-and-command`（v1），来源已附：`tests/test_session.py`、`docs/testing.md`、`src/session.py`。同目录另有 `index.md`、`log.md` 由工具自动维护。
+
+
+== 项目 auth-service · /Users/liuhw8/software/study/training-camp/ai-agent-fullstack-training-assignment/1-4-assignment/part1-pi-memory/workspace/auth-service/.pi/project-memory ==
+记忆条数：1
+- testing/auth-service-会话测试路径与运行命令 (v1) auth-service 会话测试路径与运行命令 · 2026-11-24T01:40:17.670Z
+── 步骤2：关闭会话后，全新会话（会话 B）读取并核对 ──────
+记忆与仓库现状一致，无需更新。
+
+**记忆内容**（`testing/auth-service-会话测试路径与运行命令`, v1）
+- 测试文件：`tests/test_session.py`
+- 被测实现：`src/session.py`（`SESSION_TTL_MINUTES = 15`、`Session`、`validate_session`）
+- 运行命令（项目根 `auth-service` 下）：`uv run python -m pytest tests/test_session.py -q`
+- 或从仓库根：`uv run python -m pytest 1-4-assignment/part1-pi-memory/workspace/auth-service/tests/test_session.py -q`
+- 3 条用例：TTL == 15 分钟、+15 分钟边界仍有效、+15分1秒过期
+
+**核对结果**
+- `tests/test_session.py` ✅ 存在（890B，3 条用例与记忆完全对应）
+- `src/session.py` ✅ 存在，`SESSION_TTL_MINUTES = 15` 与记忆一致
+- `docs/testing.md` ✅ 存在
+
+来源核对全部 `changed=false`，记忆仍然成立，直接按上面的命令运行即可。
+
+
+== 逐条核对来源（项目 auth-service） ==
+OK      testing/auth-service-会话测试路径与运行命令 ← tests/test_session.py
+OK      testing/auth-service-会话测试路径与运行命令 ← docs/testing.md
+OK      testing/auth-service-会话测试路径与运行命令 ← src/session.py
+
+问题来源：0 条
+── 制造项目变化：会话测试迁到 tests/auth/test_session.py ──
+迁移后目录结构：
+docs/testing.md
+tests/__pycache__/test_session.cpython-314-pytest-9.1.1.pyc
+tests/auth/test_session.py
+
+跑新测试命令：
+...                                                                      [100%]
+3 passed in 0.01s
+── 步骤3：按实际结果更新旧记忆（会话 C）────────────────
+核对完成，记忆已更新到 v2。
+
+## 核对结果
+
+| 旧记忆 v1 的说法 | 仓库现状 | 判定 |
+|---|---|---|
+| 测试文件 `tests/test_session.py` | 该文件已不存在 | ❌ 失效 |
+| — | 新文件 `tests/auth/test_session.py`（tests/ 下多了一层 `auth/`） | 需新增 |
+| `docs/testing.md` 写的旧路径 | 已同步改为 `tests/auth/test_session.py` 及新命令 | ❌ 失效 |
+| 被测实现 `src/session.py` | `SESSION_TTL_MINUTES` / `Session` / `validate_session`，内容无变化 | ✅ 仍成立 |
+| 3 条用例（TTL==15、+15 分钟边界 True、+15分1秒 False） | 完全一致，未改 | ✅ 仍成立 |
+| 「只用 pytest、`tests/` 下 `test_` 前缀」约定 | docs/testing.md 仍这么写 | ✅ 仍成立 |
+
+实测（两个都跑过）：`uv run python -m pytest tests/auth/test_session.py -q` → 3 passed；从仓库根跑 docs 里的长路径命令 → 3 passed。
+
+## v1 → v2 差异
+
+1. **路径**：`tests/test_session.py` → `tests/auth/test_session.py`，并注明旧位置已删除。
+2. **运行命令**：两条命令的路径都换成 `tests/auth/...`。
+3. **新增结构要点**（迁移的连带影响，旧记忆没记）：测试下沉一级后，文件顶部自己做了 `sys.path.insert(0, str(Path(__file__).resolve().parents[2]))` 再 `from src.session import ...`。项目里 **没有 `pyproject.toml`、也没有 `conftest.py`**，导入完全靠这段 bootstrap —— 以后再往更深目录放测试必须同步改 `parents[2]` 这个下标，否则 import 会挂。
+4. **补充已知残留**：`tests/__pycache__/test_session.cpython-314-pytest-9.1.1.pyc` 是迁移前的旧字节码，无源文件对应，可安全删除（我没动它）。
+5. **元信息**：标题/描述/标签/tags 更新（加 `tests/auth`），`version: 2`，变更原因已写入 `.pi/project-memory/log.md`。
+
+要不要顺手清掉那个遗留的 `tests/__pycache__/`？
+
+
+== 记忆 testing/auth-service-会话测试路径与运行命令 ==
+
+# auth-service 会话测试在 tests/auth/test_session.py，用 uv run python -m pytest 运行
+
+# auth-service 会话测试路径与运行命令
+
+会话测试（auth-service 项目，项目根 = 1-4-assignment/part1-pi-memory/workspace/auth-service）：
+
+- 测试文件：`tests/auth/test_session.py`（v2 起；旧位置 `tests/test_session.py` 已删除）
+- 被测实现：`src/session.py`（SESSION_TTL_MINUTES、Session、validate_session），未变更
+- 运行命令（在项目根目录 auth-service 下，实测通过 3 passed）：
+  `uv run python -m pytest tests/auth/test_session.py -q`
+- 运行命令（按 docs/testing.md 写法，在 training-assignment 仓库根 ~/software/study/training-camp/ai-agent-fullstack-training-assignment 下，实测通过 3 passed）：
+  `uv run python -m pytest 1-4-assignment/part1-pi-memory/workspace/auth-service/tests/auth/test_session.py -q`
+
+## 迁移带来的结构差异
+
+- 测试下沉一级后，文件顶部用 `sys.path.insert(0, str(Path(__file__).resolve().parents[2]))` 自行把项目根加入 sys.path，再 `from src.session import ...`。
+  - 即：`parents[2]` 是从 `tests/auth/test_session.py` 回退两级到项目根；再往深处放测试时需要同步改这个下标。
+- 项目里没有 `pyproject.toml`、没有 `conftest.py`，导入完全依赖上述 sys.path bootstrap，不要再假设有 pytest 的 rootdir/包配置。
+
+## 用例内容（3 条，未变）
+
+- `test_ttl_is_fifteen_minutes`：`SESSION_TTL_MINUTES == 15`
+- `test_boundary_is_still_valid`：`created_at + 15 分钟` 边界仍有效，返回 True
+- `test_after_ttl_is_expired`：`+15 分 1 秒` 即过期，返回 False
+
+## 约定
+
+- 只用 pytest，不引入其它测试框架。
+- 新增测试放在 `tests/` 下，文件名以 `test_` 开头（按主题可再分子目录，如 `tests/auth/`）。
+
+## 已知残留
+
+- `tests/__pycache__/test_session.cpython-314-pytest-9.1.1.pyc` 是迁移前留下的旧字节码，无源文件对应，可安全删除。
+
+来源：
+- tests/auth/test_session.py [ok] 新位置；3 条用例：TTL==15、+15 分钟边界 True、+15分1秒 False；顶部用 parents[2] 注入 sys.path 后 from src.session import
+- docs/testing.md [ok] 已同步改为测试文件 tests/auth/test_session.py 与运行命令 uv run python -m pytest 1-4-assignment/part1-pi-memory/workspace/auth-service/tests/auth/test_session.py -q，并约定只用 pytest
+- src/session.py [ok] 被测对象未变：SESSION_TTL_MINUTES、Session、validate_session
+- tests [ok] tests/test_session.py 已不存在，仅剩 tests/__pycache__ 旧字节码与 tests/auth/test_session.py；无 conftest.py、无 pyproject.toml
+
+文件：/Users/liuhw8/software/study/training-camp/ai-agent-fullstack-training-assignment/1-4-assignment/part1-pi-memory/workspace/auth-service/.pi/project-memory/memories/testing/auth-service-会话测试路径与运行命令.md
+── 删除动作：先写一条临时记录（会话 D），再删掉它（会话 E）──
+已写入。
+
+- **记忆 ID**：`verification/临时记录-验证删除动作`
+- **类型**：verification
+- **来源**：`docs/testing.md`（已核对存在，是 auth-service 的测试说明）
+- **路径**：`.pi/project-memory/memories/verification/临时记录-验证删除动作.md`
+
+正文已注明这是本次验证留下的临时痕迹、无长期价值。需要我随后删掉它（`memory_forget`）就说一声。
+
+已删除并核验完毕。
+
+**删除**
+- 记忆 ID：`verification/临时记录-验证删除动作`
+- 原因：验证删除动作，已确认无保留价值
+- 记忆文件已移除：`.pi/project-memory/memories/verification/临时记录-验证删除动作.md`
+- 删除记录已写入 `.pi/project-memory/log.md`：
+  `2026-11-24T01:40:50.916Z · forget · verification/临时记录-验证删除动作 · 验证删除动作，已确认无保留价值`
+
+**目录复核**（`.pi/project-memory/`）
+```
+./index.md
+./log.md
+./memories/testing/auth-service-会话测试路径与运行命令.md
+```
+`index.md` 表格中也只剩 1 条：`testing/auth-service-会话测试路径与运行命令 (v2)` —— 确认那条临时记录已不在目录里。
+
+
+== 项目 auth-service · /Users/liuhw8/software/study/training-camp/ai-agent-fullstack-training-assignment/1-4-assignment/part1-pi-memory/workspace/auth-service/.pi/project-memory ==
+记忆条数：1
+- testing/auth-service-会话测试路径与运行命令 (v2) auth-service 会话测试在 tests/auth/test_session.py，用 uv run python -m pytest 运行 · 2026-11-24T01:40:39.060Z
+
+全部完成：日志在 /Users/liuhw8/software/study/training-camp/ai-agent-fullstack-training-assignment/1-4-assignment/part1-pi-memory/runs/

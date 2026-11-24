@@ -1,0 +1,14 @@
+{
+  "retry": {
+    "enabled": true,
+    "maxRetries": 3,
+    "baseDelayMs": 3000,
+    "maxAgentDelayMs": 30000,
+    "provider": {
+      "timeoutMs": 180000,
+      "maxRetries": 2,
+      "maxRetryDelayMs": 30000
+    }
+  },
+  "httpIdleTimeoutMs": 300000
+}
