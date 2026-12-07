@@ -1,0 +1,239 @@
+{
+  "schema": "trace/v1",
+  "title": "多 Agent 订单巡检 · 冲突仲裁",
+  "started_at": "2026-11-20T09:30:00.000Z",
+  "duration_ms": 19500,
+  "status": "completed_with_errors",
+  "workspace": "deepseek-work/orders-service",
+  "agent": {
+    "name": "supervisor",
+    "model": "deepseek-chat",
+    "note": "架构 / 测试 / 安全 / 文档四个子 Agent 并行巡检，再由 Supervisor 汇总冲突"
+  },
+  "rounds": [
+    {
+      "index": 1,
+      "user": "巡检订单服务：架构、测试、安全、文档四个维度并行检查，冲突按证据仲裁。"
+    },
+    {
+      "index": 2,
+      "user": ""
+    }
+  ],
+  "spans": [
+    {
+      "id": "user-1",
+      "kind": "user",
+      "name": "user",
+      "start_ms": 0,
+      "duration_ms": 0,
+      "round": 1,
+      "summary": "巡检订单服务：架构、测试、安全、文档四个维度并行检查，冲突按证据仲裁。",
+      "output": "巡检订单服务：架构、测试、安全、文档四个维度并行检查，冲突按证据仲裁。"
+    },
+    {
+      "id": "sup-plan",
+      "kind": "llm",
+      "name": "supervisor.plan",
+      "start_ms": 0,
+      "duration_ms": 1400,
+      "round": 1,
+      "status": "ok",
+      "summary": "拆分为 architecture / test / security / documentation 四个只读子任务，设置并行上限 4。",
+      "model": "deepseek-chat",
+      "tokens": {"input": 1240, "output": 186, "total": 1426},
+      "cost": 0.00042,
+      "attributes": {"agent": "supervisor", "pattern": "planner-executor", "budget_ms": 20000}
+    },
+    {
+      "id": "sub-arch",
+      "parent_id": "sup-plan",
+      "kind": "subagent",
+      "name": "architecture",
+      "start_ms": 1400,
+      "duration_ms": 6400,
+      "round": 1,
+      "status": "ok",
+      "summary": "分层与依赖方向符合规范；指出 list_orders 在 repository 层缺少 user_id 约束。",
+      "model": "deepseek-chat",
+      "tokens": {"input": 3180, "output": 412, "total": 3592},
+      "cost": 0.00091,
+      "attributes": {"contract": "read-only", "snapshot_id": "snap-7f3a", "limits": {"timeout_ms": 8000}}
+    },
+    {
+      "id": "arch-read",
+      "parent_id": "sub-arch",
+      "kind": "tool",
+      "name": "read",
+      "start_ms": 1600,
+      "duration_ms": 500,
+      "round": 1,
+      "status": "ok",
+      "summary": "read · app/orders.py",
+      "input": "{\n  \"path\": \"app/orders.py\"\n}",
+      "output": "def list_orders(db, user_id):\n    orders = db.execute(\"SELECT id, user_id FROM orders ORDER BY id\").fetchall()\n    for order in orders:\n        order[\"items\"] = db.execute(\"SELECT * FROM items WHERE order_id = ?\", (order[\"id\"],)).fetchall()\n    return orders\n"
+    },
+    {
+      "id": "arch-grep",
+      "parent_id": "sub-arch",
+      "kind": "tool",
+      "name": "grep",
+      "start_ms": 2200,
+      "duration_ms": 1100,
+      "round": 1,
+      "status": "ok",
+      "summary": "grep · list_orders",
+      "input": "{\n  \"pattern\": \"list_orders\",\n  \"path\": \"app\"\n}",
+      "output": "app/orders.py:12:def list_orders(db, user_id):\napp/routes.py:31:    return list_orders(db, request.user_id)\n"
+    },
+    {
+      "id": "sub-test",
+      "parent_id": "sup-plan",
+      "kind": "subagent",
+      "name": "test",
+      "start_ms": 1400,
+      "duration_ms": 5500,
+      "round": 1,
+      "status": "ok",
+      "summary": "运行现有测试：2 条失败，均与用户隔离断言有关；建议新增跨用户访问用例。",
+      "model": "deepseek-chat",
+      "tokens": {"input": 4020, "output": 368, "total": 4388},
+      "cost": 0.00104,
+      "attributes": {"contract": "read-only", "snapshot_id": "snap-7f3a", "limits": {"timeout_ms": 8000}}
+    },
+    {
+      "id": "test-read",
+      "parent_id": "sub-test",
+      "kind": "tool",
+      "name": "read",
+      "start_ms": 1500,
+      "duration_ms": 400,
+      "round": 1,
+      "status": "ok",
+      "summary": "read · tests/test_orders.py",
+      "input": "{\n  \"path\": \"tests/test_orders.py\"\n}",
+      "output": "def test_list_orders_returns_only_current_user_orders():\n    ...\n"
+    },
+    {
+      "id": "test-run",
+      "parent_id": "sub-test",
+      "kind": "tool",
+      "name": "bash",
+      "start_ms": 2000,
+      "duration_ms": 4400,
+      "round": 1,
+      "status": "error",
+      "summary": "bash · python -m pytest tests/test_orders.py -q",
+      "input": "{\n  \"command\": \"python -m pytest tests/test_orders.py -q\"\n}",
+      "output": "2 failed, 5 passed in 1.82s\nFAILED tests/test_orders.py::test_other_user_returns_404\nFAILED tests/test_orders.py::test_order_detail_isolation",
+      "error": "2 failed：跨用户读取未被隔离，测试已给出证据（exit code 1）。"
+    },
+    {
+      "id": "sub-sec",
+      "parent_id": "sup-plan",
+      "kind": "subagent",
+      "name": "security",
+      "start_ms": 1400,
+      "duration_ms": 6800,
+      "round": 1,
+      "status": "ok",
+      "summary": "确认越权读风险为 high，并引用 routes.py 的调用链；与架构结论一致。",
+      "model": "deepseek-chat",
+      "tokens": {"input": 3650, "output": 455, "total": 4105},
+      "cost": 0.00098,
+      "attributes": {"contract": "read-only", "snapshot_id": "snap-7f3a", "limits": {"timeout_ms": 8000}}
+    },
+    {
+      "id": "sec-read",
+      "parent_id": "sub-sec",
+      "kind": "tool",
+      "name": "read",
+      "start_ms": 1600,
+      "duration_ms": 1000,
+      "round": 1,
+      "status": "ok",
+      "summary": "read · app/routes.py",
+      "input": "{\n  \"path\": \"app/routes.py\"\n}",
+      "output": "def get_orders(request):\n    return list_orders(db, request.user_id)\n"
+    },
+    {
+      "id": "sec-audit",
+      "parent_id": "sub-sec",
+      "kind": "tool",
+      "name": "security_scan",
+      "start_ms": 2700,
+      "duration_ms": 2900,
+      "round": 1,
+      "status": "warning",
+      "summary": "security_scan · app/orders.py",
+      "input": "{\n  \"path\": \"app/orders.py\",\n  \"rules\": [\"tenant-isolation\", \"n+1\"]\n}",
+      "output": "HIGH: SELECT 未带 user_id 过滤，可跨租户读取。\nMEDIUM: 循环内查询明细，订单数线性放大为 N+1。",
+      "error": null
+    },
+    {
+      "id": "sub-doc",
+      "parent_id": "sup-plan",
+      "kind": "subagent",
+      "name": "documentation",
+      "start_ms": 8300,
+      "duration_ms": 1700,
+      "round": 1,
+      "status": "aborted",
+      "summary": "在剩余预算 1.7s 内无法完成文档核对，已取消；不产出结论。",
+      "model": "deepseek-chat",
+      "tokens": {"input": 900, "output": 41, "total": 941},
+      "cost": 0.00018,
+      "attributes": {"contract": "read-only", "budget_remaining_ms": 1700, "cancel_reason": "budget"}
+    },
+    {
+      "id": "sup-summary",
+      "kind": "llm",
+      "name": "supervisor.aggregate",
+      "start_ms": 10600,
+      "duration_ms": 3600,
+      "round": 2,
+      "status": "ok",
+      "summary": "聚合 3 份有效结论：架构与安全在越权问题上证据一致，测试失败补齐可复现证据；文档任务标记 incomplete。",
+      "model": "deepseek-chat",
+      "tokens": {"input": 6120, "output": 640, "total": 6760},
+      "cost": 0.00163,
+      "attributes": {
+        "agent": "supervisor",
+        "accepted": ["tenant-isolation", "n+1"],
+        "incomplete": ["documentation"],
+        "conflicts": []
+      }
+    },
+    {
+      "id": "report-format",
+      "parent_id": "sup-summary",
+      "kind": "tool",
+      "name": "report_format",
+      "start_ms": 14300,
+      "duration_ms": 900,
+      "round": 2,
+      "status": "ok",
+      "summary": "report_format · finding → 证据链",
+      "input": "{\n  \"findings\": 2,\n  \"require_evidence\": true\n}",
+      "output": "2 条 finding 均带文件行号与测试输出，允许进入人工评审。"
+    },
+    {
+      "id": "final",
+      "kind": "llm",
+      "name": "supervisor.final",
+      "start_ms": 15600,
+      "duration_ms": 3200,
+      "round": 2,
+      "status": "ok",
+      "summary": "输出巡检报告：阻止合并（BLOCK），修复越权过滤与 N+1 后重跑测试；文档核对需补一轮。",
+      "model": "deepseek-chat",
+      "tokens": {"input": 5400, "output": 520, "total": 5920},
+      "cost": 0.00141,
+      "attributes": {"agent": "supervisor", "gate": "BLOCK", "reason": "high severity without fix"}
+    }
+  ],
+  "warnings": [
+    "这是用于演示父子调用与错误状态的合成轨迹，不是真实模型运行记录。",
+    "documentation 子任务因预算耗尽被取消（aborted），没有产出结论。"
+  ]
+}

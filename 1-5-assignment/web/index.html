@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Agent 对话轨迹 · Trace Viewer</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">◈</span>
+        <span class="brand-text"><strong>Agent Trace</strong><small>对话轨迹可视化</small></span>
+      </div>
+      <div class="topbar-center">
+        <span id="trace-title" class="topbar-title">加载中…</span>
+        <span id="trace-status" class="badge" hidden></span>
+      </div>
+      <div class="topbar-actions">
+        <button id="btn-upload" class="btn" type="button">导入轨迹</button>
+        <input id="file-input" type="file" accept=".json,.jsonl,.txt,application/json" hidden>
+        <button id="btn-export" class="btn btn-ghost" type="button" disabled>导出 JSON</button>
+      </div>
+    </header>
+
+    <div class="layout">
+      <aside class="sidebar" aria-label="工作区与会话">
+        <div class="sidebar-head">
+          <span>工作区</span>
+          <span id="sample-count" class="muted"></span>
+        </div>
+        <div id="trace-list" class="trace-list">
+          <div class="sidebar-empty">正在读取样本…</div>
+        </div>
+        <div class="sidebar-foot">
+          <span class="dot-live"></span>只读 · 本地运行 · 不调用模型
+        </div>
+      </aside>
+
+      <main class="main">
+        <section class="hero">
+          <div class="hero-copy">
+            <h1 id="hero-title">Agent 对话轨迹</h1>
+            <p id="hero-sub" class="muted">一次完整对话的轮次、调用与耗时</p>
+          </div>
+          <div class="filters">
+            <input id="search" class="search" type="search" placeholder="搜索调用 / 内容摘要" aria-label="搜索调用">
+            <div id="kind-filters" class="chips" role="group" aria-label="调用类型筛选"></div>
+            <button id="btn-errors" class="chip chip-toggle" type="button" aria-pressed="false">仅看异常</button>
+          </div>
+        </section>
+
+        <div id="warning-banner" class="warning-banner" hidden></div>
+
+        <section id="kpis" class="kpis" aria-label="对话概览"></section>
+
+        <section class="panel overview">
+          <div class="panel-head">
+            <div>
+              <h2>总览</h2>
+              <p class="panel-sub">每次调用在整段对话中的位置；颜色区分类别，红色表示异常。</p>
+            </div>
+            <div class="legend" aria-hidden="true">
+              <span><i class="swatch swatch-llm"></i>模型</span>
+              <span><i class="swatch swatch-tool"></i>工具</span>
+              <span><i class="swatch swatch-subagent"></i>子 Agent</span>
+              <span><i class="swatch swatch-error"></i>异常</span>
+            </div>
+          </div>
+          <div id="lanes" class="lanes"></div>
+        </section>
+
+        <section class="panel timeline-panel">
+          <div class="panel-head">
+            <div>
+              <h2>时间轴</h2>
+              <p class="panel-sub">按轮次分组，横轴为相对会话开始的耗时；点击任意调用查看完整内容。</p>
+            </div>
+            <div class="timeline-tools">
+              <span id="visible-count" class="muted"></span>
+              <div class="zoom" role="group" aria-label="时间轴缩放">
+                <button type="button" data-zoom="1" class="zoom-btn is-active">1×</button>
+                <button type="button" data-zoom="2" class="zoom-btn">2×</button>
+                <button type="button" data-zoom="4" class="zoom-btn">4×</button>
+              </div>
+            </div>
+          </div>
+          <div class="timeline-legend">
+            <span class="muted">开始时间以「+秒」表示相对会话起点；详情面板同时给出绝对时间。</span>
+            <span id="timeline-total" class="timeline-total"></span>
+          </div>
+          <div id="timeline-scroll" class="timeline-scroll">
+            <div id="timeline-inner" class="timeline-inner">
+              <div id="ruler" class="ruler"></div>
+              <div id="rows" class="rows"></div>
+            </div>
+          </div>
+          <div id="timeline-empty" class="empty-state" hidden>当前筛选条件下没有调用。</div>
+        </section>
+      </main>
+
+      <aside class="detail" id="detail" aria-label="调用详情">
+        <div id="detail-empty" class="detail-empty">
+          <div class="detail-empty-icon" aria-hidden="true">⌁</div>
+          <p>点击任意调用</p>
+          <small>查看开始时间、持续时长、输入输出与父子关系</small>
+        </div>
+        <div id="detail-body" class="detail-body" hidden></div>
+      </aside>
+    </div>
+  </div>
+
+  <div id="tooltip" class="tooltip" role="tooltip" hidden></div>
+  <div id="toast" class="toast" role="status" hidden></div>
+  <script src="/app.js"></script>
+</body>
+</html>

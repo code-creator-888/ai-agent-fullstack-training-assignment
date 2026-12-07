@@ -1,0 +1,10 @@
+{
+  "title": "登录订单列表审查 · pi × DeepSeek",
+  "workspace": "deepseek-work/login-orders",
+  "description": "一次完整的只读代码审查对话：模型先找错路径（2 次工具错误），再逐步定位 app/orders.py 并给出缺陷结论。",
+  "sample": {
+    "origin": "pi 1.2.0 + deepseek/deepseek-chat 真实运行记录",
+    "sanitized": "已移除系统提示正文、替换本机绝对路径并执行密钥正则脱敏",
+    "events": 68
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "run_id": "80db26b0cf3b4737ab71d894bb91901e",
+  "status": "exited",
+  "exit_code": 0,
+  "error": null,
+  "config": {
+    "pi_version": "1.2.0",
+    "model_requested": "deepseek/deepseek-chat",
+    "skill_sha256": "e12c619e37cd57f1c61f46b2c796c3941906d859d96c7a414d1ba44a35c8cfb2"
+  },
+  "latency_seconds": 59.814,
+  "snapshot_unchanged": true,
+  "task_success": null,
+  "cost": null
+}
